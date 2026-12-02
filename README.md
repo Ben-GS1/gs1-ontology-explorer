@@ -322,6 +322,16 @@ application/ld+json"` does). The validator then:
    report — conforms yes/no, violation/warning/note counts — with each
    result expandable for full detail (focus node, path, source shape,
    constraint, offending value).
+   Before validating, the data graph is enriched with the RDFS facts SHACL
+   targeting needs but EPCIS instance data never states — the EPCIS event
+   class hierarchy and `rdfs:range`-derived types for nested nodes
+   (`sensorMetadata`, `sensorReport`, `readPoint`, …) from the official
+   EPCIS 2.0 ontology, plus the domain vocabularies' own subclasses,
+   ranges and code-list individuals (`src/validator-core/entailment.ts`).
+   The report states **how much was actually checked** (focus nodes,
+   matched vs. total shapes, list of shapes that matched nothing). If no
+   shape matched any node, it shows **"⚠ Nothing was checked"** instead of
+   "✓ Data conforms" — SHACL's `conforms` is vacuously true in that case.
 
 **Also offered in context**: the domain page has a "Validate data against
 this domain" link scoped to whichever domain/version you're already

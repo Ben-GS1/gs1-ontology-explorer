@@ -7,6 +7,7 @@ import {
   type DomainMatch,
   type JsonLdDocumentLoader,
   type OntologyTermLike,
+  type RdfsSchema,
 } from "@/validator-core";
 import { DataFactory } from "n3";
 import type { Quad } from "n3";
@@ -16,38 +17,90 @@ import type { Artifact, DomainEntry, RegistryManifest, VocabTerm } from "@/types
 const RDFS_SUBCLASSOF = "http://www.w3.org/2000/01/rdf-schema#subClassOf";
 
 /**
- * SHACL's sh:targetClass matching includes instances of *subclasses* of
- * the named class (per the SHACL spec's class-based target semantics),
- * but only insofar as the class hierarchy is actually present as
- * rdfs:subClassOf triples in the graph being searched — see
- * rdf-validate-shacl's getInstancesOf()/getSubClassesOf(), which look for
- * those triples in the *data* graph specifically. Real-world instance
- * data essentially never states its own class hierarchy (an EPCIS
- * ObjectEvent instance has no reason to also assert
- * "epcis:ObjectEvent rdfs:subClassOf epcis:EPCISEvent" itself), and a
- * domain's SHACL shapes commonly target an abstract superclass precisely
- * so one shape covers every concrete subtype — so without this, a shape
- * targeting e.g. epcis:EPCISEvent silently never matches any
- * epcis:ObjectEvent/epcis:AggregationEvent/... node at all, and
- * validation of that shape is quietly skipped rather than run.
- *
- * This derives rdfs:subClassOf quads from a domain's own already-parsed
- * ontology terms (VocabTerm.relations["rdfs:subClassOf"], populated by
- * vocabParser.ts) — the same data the domain page's own type hierarchy
- * display already uses — so they can be merged into the *data* graph
- * before validation, making that subclass matching actually work for
- * this app's own published domains. Callers should merge the result into
- * dataQuads, not shapeQuads, to match where rdf-validate-shacl looks.
+ * Fallback prefixes for CURIEs a vocabulary's own @context didn't expand
+ * (vocabParser keeps those as-is, e.g. rdfs:domain "gs1:Place" or
+ * @type "owl:Class"). Without this, such values became named nodes with
+ * the literal IRI "gs1:Place" and matched nothing.
+ */
+const WELL_KNOWN_PREFIXES: Record<string, string> = {
+  rdf: "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
+  rdfs: "http://www.w3.org/2000/01/rdf-schema#",
+  owl: "http://www.w3.org/2002/07/owl#",
+  xsd: "http://www.w3.org/2001/XMLSchema#",
+  skos: "http://www.w3.org/2004/02/skos/core#",
+  dct: "http://purl.org/dc/terms/",
+  dcterms: "http://purl.org/dc/terms/",
+  sh: "http://www.w3.org/ns/shacl#",
+  schema: "https://schema.org/",
+  gs1: "https://gs1.org/voc/",
+  epcis: "https://ref.gs1.org/epcis/",
+  cbv: "https://ref.gs1.org/cbv/",
+};
+
+/** Expands a CURIE via WELL_KNOWN_PREFIXES; returns undefined if the value isn't an absolute IRI afterwards. */
+export function toAbsoluteIri(value: string): string | undefined {
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value) || value.startsWith("urn:")) return value;
+  const idx = value.indexOf(":");
+  if (idx > 0) {
+    const base = WELL_KNOWN_PREFIXES[value.slice(0, idx)];
+    if (base) return base + value.slice(idx + 1);
+  }
+  return undefined;
+}
+
+const META_NAMESPACES = [
+  "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
+  "http://www.w3.org/2000/01/rdf-schema#",
+  "http://www.w3.org/2002/07/owl#",
+  "http://www.w3.org/ns/shacl#",
+  "http://purl.org/vocommons/voaf#",
+];
+const isMetaIri = (iri: string) => META_NAMESPACES.some((ns) => iri.startsWith(ns));
+const isDatatypeIri = (iri: string) =>
+  iri.startsWith("http://www.w3.org/2001/XMLSchema#") ||
+  iri === "http://www.w3.org/2000/01/rdf-schema#Literal" ||
+  iri === "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString";
+
+/**
+ * Derives the RDFS schema a domain's own vocabulary/ontology implies —
+ * class hierarchy, class-valued property ranges and declared individuals
+ * (code-list values) — for validator-core's applyRdfsTyping(). SHACL
+ * targets and sh:class only see the *data* graph, and instance data
+ * states none of this itself; see src/validator-core/entailment.ts.
+ */
+export function buildDomainSchema(terms: VocabTerm[]): RdfsSchema {
+  const subClassOf: Array<[string, string]> = [];
+  const ranges: Array<[string, string]> = [];
+  const instanceOf: Array<[string, string]> = [];
+  for (const term of terms) {
+    const id = toAbsoluteIri(term.id);
+    if (!id) continue;
+    for (const sup of term.relations["rdfs:subClassOf"] ?? []) {
+      const supIri = toAbsoluteIri(sup);
+      if (supIri) subClassOf.push([id, supIri]);
+    }
+    for (const range of term.relations["rdfs:range"] ?? []) {
+      const rangeIri = toAbsoluteIri(range);
+      if (rangeIri && !isDatatypeIri(rangeIri) && !isMetaIri(rangeIri)) ranges.push([id, rangeIri]);
+    }
+    for (const type of term.types) {
+      const typeIri = toAbsoluteIri(type);
+      if (typeIri && !isMetaIri(typeIri)) instanceOf.push([id, typeIri]);
+    }
+  }
+  return { subClassOf, ranges, instanceOf };
+}
+
+/**
+ * rdfs:subClassOf quads from a domain's ontology terms. Kept for callers
+ * that want raw quads; the validator itself now uses buildDomainSchema()
+ * + validate(..., { schema }), which also covers ranges and individuals.
  */
 export function buildClassHierarchyQuads(terms: VocabTerm[]): Quad[] {
   const { namedNode, quad } = DataFactory;
-  const quads: Quad[] = [];
-  for (const term of terms) {
-    for (const superClassIri of term.relations["rdfs:subClassOf"] ?? []) {
-      quads.push(quad(namedNode(term.id), namedNode(RDFS_SUBCLASSOF), namedNode(superClassIri)));
-    }
-  }
-  return quads;
+  return buildDomainSchema(terms).subClassOf.map(([sub, sup]) =>
+    quad(namedNode(sub), namedNode(RDFS_SUBCLASSOF), namedNode(sup))
+  );
 }
 
 export interface ResolvedShapes {
@@ -56,8 +109,8 @@ export interface ResolvedShapes {
   estimated: boolean;
   /** Human labels of the artifact(s) actually used — SHACL filenames, or a note that shapes were inferred. */
   sourceLabels: string[];
-  /** rdfs:subClassOf quads from this domain's own ontology — see buildClassHierarchyQuads(). Merge into dataQuads. */
-  classHierarchyQuads: Quad[];
+  /** RDFS schema implied by this domain's own vocabulary — see buildDomainSchema(). Pass to validate() via { schema }. */
+  schema: RdfsSchema;
 }
 
 function toOntologyTermLike(term: VocabTerm): OntologyTermLike {
@@ -203,7 +256,7 @@ export async function resolveShapesForDomain(
       shapeQuads: parsed.flat(),
       estimated: false,
       sourceLabels: shaclArtifacts.map((a) => a.label),
-      classHierarchyQuads: buildClassHierarchyQuads(terms),
+      schema: buildDomainSchema(terms),
     };
   }
 
@@ -213,7 +266,7 @@ export async function resolveShapesForDomain(
     shapeQuads,
     estimated: true,
     sourceLabels: [`Inferred from the ${domain.label} ontology (no SHACL file published for this version)`],
-    classHierarchyQuads: buildClassHierarchyQuads(terms),
+    schema: buildDomainSchema(terms),
   };
 }
 

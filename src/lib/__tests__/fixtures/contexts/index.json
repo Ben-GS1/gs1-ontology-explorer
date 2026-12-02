@@ -1,0 +1,14 @@
+{
+  "https://gs1-epcis-reg.org/rail/rail-context.jsonld": "ref.gs1.ch_voc_rail_rail-context.jsonld",
+  "https://gs1.github.io/EPCIS/cbv-context-bizstep.jsonld": "gs1.github.io_EPCIS_cbv-context-bizstep.jsonld",
+  "https://gs1.github.io/EPCIS/cbv-context-biztransaction-type.jsonld": "gs1.github.io_EPCIS_cbv-context-biztransaction-type.jsonld",
+  "https://gs1.github.io/EPCIS/cbv-context-component.jsonld": "gs1.github.io_EPCIS_cbv-context-component.jsonld",
+  "https://gs1.github.io/EPCIS/cbv-context-disposition.jsonld": "gs1.github.io_EPCIS_cbv-context-disposition.jsonld",
+  "https://gs1.github.io/EPCIS/cbv-context-error-reason.jsonld": "gs1.github.io_EPCIS_cbv-context-error-reason.jsonld",
+  "https://gs1.github.io/EPCIS/cbv-context-sourcedest-type.jsonld": "gs1.github.io_EPCIS_cbv-context-sourcedest-type.jsonld",
+  "https://gs1.github.io/EPCIS/gs1-context-measurement-type.jsonld": "gs1.github.io_EPCIS_gs1-context-measurement-type.jsonld",
+  "https://gs1.github.io/EPCIS/gs1-context-sensor-alert-type.jsonld": "gs1.github.io_EPCIS_gs1-context-sensor-alert-type.jsonld",
+  "https://ref.gs1.ch/voc/disco/disco-context.jsonld": "ref.gs1.ch_voc_disco_disco-context.jsonld",
+  "https://ref.gs1.ch/voc/rail/rail-context.jsonld": "ref.gs1.ch_voc_rail_rail-context.jsonld",
+  "https://ref.gs1.org/standards/epcis/epcis-context.jsonld": "ref.gs1.org_standards_epcis_epcis-context.jsonld"
+}

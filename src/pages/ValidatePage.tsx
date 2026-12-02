@@ -5,14 +5,24 @@ import { Helmet } from "react-helmet-async";
 import type { Quad } from "n3";
 import { useManifest } from "@/hooks/useRegistry";
 import {
-  buildClassHierarchyQuads,
+  buildDomainSchema,
   buildManifestDocumentLoader,
   detectDomainsForData,
   findShaclArtifacts,
   loadShaclArtifactQuads,
   resolveShapesForDomain,
 } from "@/lib/shaclAdapter";
-import { parseRdfText, validate, type DomainMatch, type RdfInputFormat, type ValidationReport } from "@/validator-core";
+import {
+  EMPTY_SCHEMA,
+  EPCIS_CORE_SCHEMA,
+  mergeSchemas,
+  parseRdfText,
+  validate,
+  type DomainMatch,
+  type RdfInputFormat,
+  type RdfsSchema,
+  type ValidationReport,
+} from "@/validator-core";
 import { DataInput, type LoadedInput } from "@/components/validator/DataInput";
 import { ValidationReportView } from "@/components/validator/ValidationReportView";
 import { LoadingBlock, ErrorBlock } from "@/components/StateBlocks";
@@ -53,8 +63,8 @@ interface DomainState {
   loading: boolean;
   error?: string;
   detectedVia?: DomainMatch["via"];
-  /** rdfs:subClassOf quads from this domain's own ontology — merged into dataQuads at validation time. See buildClassHierarchyQuads(). */
-  classHierarchyQuads: Quad[];
+  /** RDFS schema implied by this domain's own vocabulary — passed to validate() at validation time. See buildDomainSchema(). */
+  schema: RdfsSchema;
 }
 
 export function ValidatePage() {
@@ -148,7 +158,7 @@ export function ValidatePage() {
         estimated: false,
         loading: true,
         detectedVia: detectedVia ?? prev[domain.slug]?.detectedVia,
-        classHierarchyQuads: prev[domain.slug]?.classHierarchyQuads ?? [],
+        schema: prev[domain.slug]?.schema ?? EMPTY_SCHEMA,
       },
     }));
 
@@ -163,11 +173,11 @@ export function ValidatePage() {
               selected: true,
             }))
           ),
-          // See buildClassHierarchyQuads()'s doc comment: real SHACL files
-          // constrain instance data but don't state the class hierarchy
-          // itself, so subclass-target shapes need this merged in
-          // separately. Best-effort — an unreachable ontology shouldn't
-          // block validation against the (already loaded) real shapes.
+          // See buildDomainSchema()'s doc comment: real SHACL files
+          // constrain instance data but don't state the class hierarchy,
+          // ranges or code-list individuals, so those come from the
+          // domain's vocabulary. Best-effort — an unreachable ontology
+          // shouldn't block validation against the (already loaded) shapes.
           loadDomainTerms(domain, status, versionTag).catch(() => []),
         ]);
         setDomainStates((prev) => ({
@@ -177,7 +187,7 @@ export function ValidatePage() {
             shaclFiles: loaded,
             estimated: false,
             loading: false,
-            classHierarchyQuads: buildClassHierarchyQuads(terms),
+            schema: buildDomainSchema(terms),
           },
         }));
         return;
@@ -191,7 +201,7 @@ export function ValidatePage() {
           estimated: true,
           estimatedNote: resolved.sourceLabels[0],
           loading: false,
-          classHierarchyQuads: resolved.classHierarchyQuads,
+          schema: resolved.schema,
         },
       }));
     } catch (err) {
@@ -280,14 +290,14 @@ export function ValidatePage() {
         ...domainStateList.flatMap((s) => s.shaclFiles.filter((f) => f.selected).flatMap((f) => f.quads)),
         ...customShapes.filter((s) => s.selected).flatMap((s) => s.quads),
       ];
-      // See buildClassHierarchyQuads()'s doc comment: rdf-validate-shacl
-      // looks for rdfs:subClassOf facts in the *data* graph, not the
-      // shapes graph, so a shape targeting an abstract superclass (very
-      // common in EPCIS-style vocabularies, where instance data always
-      // uses a concrete subtype) needs this merged into dataQuads here to
-      // match at all.
-      const classHierarchyQuads = domainStateList.flatMap((s) => s.classHierarchyQuads);
-      const result = await validate(shapeQuads, [...dataQuads, ...classHierarchyQuads]);
+      // SHACL targets/sh:class only see the *data* graph and do no RDFS
+      // reasoning. EPCIS instance data uses concrete event types and
+      // leaves nested nodes (sensorMetadata, sensorReport, readPoint, …)
+      // untyped, so without this schema shapes targeting epcis:EPCISEvent,
+      // epcis:SensorMetadata, gs1:Place, … match nothing and the run
+      // "conforms" vacuously. See src/validator-core/entailment.ts.
+      const schema = mergeSchemas(EPCIS_CORE_SCHEMA, ...domainStateList.map((s) => s.schema));
+      const result = await validate(shapeQuads, dataQuads, { schema });
       setReport(result);
     } catch (err) {
       setValidationError(err instanceof Error ? err.message : String(err));

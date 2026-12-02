@@ -33,25 +33,6 @@ const MEDIA_TYPE_TO_KIND = {
 const NO_STORE = { "Cache-Control": "no-store" };
 
 /**
- * CORS for the resolver, including the 303 redirects. Browsers check
- * Access-Control-Allow-Origin on the redirect response itself before
- * following it, so the GitHub Pages target already sending "*" is not
- * enough: without this, cross-origin fetch() calls (e.g. from the JSON-LD
- * Playground) to https://ref.gs1.ch/voc/... fail with a CORS error.
- *
- * This is a public, read-only, credential-free resolver, so the headers
- * are sent unconditionally with "*" for every origin. Because the value
- * no longer depends on the request's Origin, no "Vary: Origin" is needed.
- */
-const CORS_HEADERS = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
-  "Access-Control-Allow-Headers": "Accept, Content-Type",
-  "Access-Control-Expose-Headers": "Location",
-  "Access-Control-Max-Age": "86400",
-};
-
-/**
  * Single entry point for every public path under the resolver host, all
  * of which now live under the /voc prefix (https://ref.gs1.ch/voc/...).
  * Two distinct request shapes are handled here, both driven entirely by
@@ -192,20 +173,9 @@ function safePathname(url) {
   }
 }
 
-async function resolveWithCors(request, context) {
-  // CORS preflight: answer directly, no manifest lookup needed.
-  if (request.method === "OPTIONS") {
-    return { status: 204, headers: { ...CORS_HEADERS } };
-  }
-  const response = await resolve(request, context);
-  // CORS headers on every branch (200, 303, 404, 500, 502), so browsers
-  // can read error responses instead of reporting an opaque CORS failure.
-  return { ...response, headers: { ...CORS_HEADERS, ...(response.headers || {}) } };
-}
-
 app.http("resolve", {
   route: "resolve",
-  methods: ["GET", "HEAD", "OPTIONS"],
+  methods: ["GET"],
   authLevel: "anonymous",
-  handler: resolveWithCors,
+  handler: resolve,
 });

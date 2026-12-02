@@ -1,0 +1,27 @@
+{
+  "@context": ["https://ref.gs1.ch/voc/rail/rail-context.jsonld"],
+  "type": "EPCISDocument",
+  "schemaVersion": "2.0",
+  "creationDate": "2026-04-01T11:15:47.652+02:00",
+  "epcisBody": {
+    "eventList": [
+      {
+        "type": "ObjectEvent",
+        "action": "OBSERVE",
+        "eventID": "ni:///sha-256;deliberately-invalid-test-event",
+        "epcList": ["https://id.gs1.ch/01/07649992567011/21/4711"],
+        "readPoint": { "id": "https://id.gs1.org/414/7649992560006" },
+        "sensorElementList": [
+          {
+            "sensorMetadata": {
+              "time": "2024-09-10T10:47:37.520+02:00",
+              "typeWtms": "WILD",
+              "sideIndicator": 5
+            },
+            "sensorReport": [{ "type": "Temperature", "value": 26, "uom": "CEL" }]
+          }
+        ]
+      }
+    ]
+  }
+}

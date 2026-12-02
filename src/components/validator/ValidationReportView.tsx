@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import clsx from "clsx";
-import type { ValidationReport, ValidationResultItem } from "@/validator-core";
+import type { ShapeCoverageEntry, ValidationReport, ValidationResultItem } from "@/validator-core";
 
 function localName(iri: string | undefined): string {
   if (!iri) return "—";
@@ -66,20 +66,119 @@ function ResultRow({ result }: { result: ValidationResultItem }) {
   );
 }
 
+function describeTarget(target: ShapeCoverageEntry["targets"][number]): string {
+  return `${target.kind} ${localName(target.value)}`;
+}
+
+function CoverageRow({ entry }: { entry: ShapeCoverageEntry }) {
+  const { t } = useTranslation("common");
+  const unmatched = entry.focusNodeCount === 0;
+  return (
+    <li className="flex items-baseline gap-3 py-1">
+      <span className={clsx("term-id shrink-0 text-[11px]", unmatched ? "text-signal-dim" : "text-ledger-teal")}>
+        {t("validator.coverageNodes", { count: entry.focusNodeCount })}
+      </span>
+      <span className="min-w-0 flex-1 text-ink-700" title={entry.shape}>
+        {entry.name ?? localName(entry.shape)}
+        <span className="term-id ml-2 text-ink-400">{entry.targets.map(describeTarget).join(", ")}</span>
+      </span>
+    </li>
+  );
+}
+
+/**
+ * Shows *how much* was actually validated. SHACL's conforms=true is also
+ * returned when no shape selected any node, so this section — and the
+ * "nothing checked" header state — is what makes a green result meaningful.
+ */
+function CoverageSection({ report }: { report: ValidationReport }) {
+  const { t } = useTranslation("common");
+  const { coverage } = report;
+  const unmatched = coverage.shapes.filter((s) => s.focusNodeCount === 0);
+  const [showAll, setShowAll] = useState(false);
+  if (coverage.totalShapes === 0) return null;
+
+  return (
+    <div className="border-t border-ink-100 px-4 py-3 text-xs">
+      <p className="font-display text-[11px] font-semibold uppercase tracking-wide text-ink-400">
+        {t("validator.coverageTitle")}
+      </p>
+      {report.inferredTypeCount > 0 && (
+        <p className="mt-1.5 text-ink-500">{t("validator.inferredTypes", { count: report.inferredTypeCount })}</p>
+      )}
+      {unmatched.length > 0 ? (
+        <>
+          <p className="mt-1.5 text-signal-dim">{t("validator.coverageUnmatched", { count: unmatched.length })}</p>
+          <ul className="mt-1">
+            {unmatched.map((entry) => (
+              <CoverageRow key={entry.shape} entry={entry} />
+            ))}
+          </ul>
+        </>
+      ) : (
+        <p className="mt-1.5 text-ink-500">{t("validator.coverageAllMatched")}</p>
+      )}
+      {coverage.matchedShapes > 0 && (
+        <>
+          <button onClick={() => setShowAll((v) => !v)} className="mt-2 text-ink-400 underline hover:text-ink-700">
+            {showAll ? t("validator.coverageHide") : t("validator.coverageShow")}
+          </button>
+          {showAll && (
+            <ul className="mt-1">
+              {coverage.shapes
+                .filter((s) => s.focusNodeCount > 0)
+                .map((entry) => (
+                  <CoverageRow key={entry.shape} entry={entry} />
+                ))}
+            </ul>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 export function ValidationReportView({ report }: { report: ValidationReport }) {
   const { t } = useTranslation("common");
+  // conforms=true with zero focus nodes is vacuous: nothing was validated.
+  const nothingChecked = report.conforms && report.coverage.totalFocusNodes === 0;
+  const state: "ok" | "fail" | "empty" = nothingChecked ? "empty" : report.conforms ? "ok" : "fail";
 
   return (
     <div className="rounded border border-ink-100 bg-white">
       <div
         className={clsx(
           "flex flex-wrap items-center justify-between gap-3 border-b border-ink-100 px-4 py-3",
-          report.conforms ? "bg-ledger-teal/5" : "bg-ledger-rust/5"
+          state === "ok" && "bg-ledger-teal/5",
+          state === "fail" && "bg-ledger-rust/5",
+          state === "empty" && "bg-signal/5"
         )}
       >
-        <p className={clsx("font-display text-sm font-semibold", report.conforms ? "text-ledger-teal" : "text-ledger-rust")}>
-          {report.conforms ? t("validator.conforms") : t("validator.doesNotConform")}
-        </p>
+        <div>
+          <p
+            className={clsx(
+              "font-display text-sm font-semibold",
+              state === "ok" && "text-ledger-teal",
+              state === "fail" && "text-ledger-rust",
+              state === "empty" && "text-signal-dim"
+            )}
+          >
+            {state === "empty"
+              ? t("validator.nothingChecked")
+              : state === "ok"
+                ? t("validator.conforms")
+                : t("validator.doesNotConform")}
+          </p>
+          {state !== "empty" && (
+            <p className="mt-0.5 text-xs text-ink-500">
+              {t("validator.coverageSummary", {
+                nodes: report.coverage.totalFocusNodes,
+                matched: report.coverage.matchedShapes,
+                total: report.coverage.totalShapes,
+              })}
+            </p>
+          )}
+        </div>
         <div className="flex gap-4 text-xs text-ink-500">
           <span className="text-ledger-rust">
             {report.counts.violations} {t("validator.violations")}
@@ -93,7 +192,11 @@ export function ValidationReportView({ report }: { report: ValidationReport }) {
         </div>
       </div>
 
-      {report.results.length === 0 ? (
+      {state === "empty" ? (
+        <p className="px-4 py-4 text-sm text-signal-dim">
+          {t("validator.nothingCheckedHint", { total: report.coverage.totalShapes })}
+        </p>
+      ) : report.results.length === 0 ? (
         <p className="px-4 py-6 text-sm text-ink-400">{t("validator.noResults")}</p>
       ) : (
         <ul>
@@ -102,6 +205,8 @@ export function ValidationReportView({ report }: { report: ValidationReport }) {
           ))}
         </ul>
       )}
+
+      <CoverageSection report={report} />
     </div>
   );
 }

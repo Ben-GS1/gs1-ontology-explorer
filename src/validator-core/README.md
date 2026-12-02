@@ -25,14 +25,31 @@ cp -r <this-folder>/*.ts src/
 Then use it directly:
 
 ```ts
-import { parseRdfText, validate, inferShapesFromOntology } from "./src";
+import { parseRdfText, validate, inferShapesFromOntology, EPCIS_CORE_SCHEMA } from "./src";
 
 const { quads: dataQuads } = await parseRdfText(dataText, "jsonld");
 const { quads: shapeQuads } = await parseRdfText(shapesText, "turtle");
 
-const report = await validate(shapeQuads, dataQuads);
+// For EPCIS data, pass the EPCIS core schema (merge in your own vocabulary's schema too):
+const report = await validate(shapeQuads, dataQuads, { schema: EPCIS_CORE_SCHEMA });
 console.log(report.conforms, report.counts, report.results);
+
+// ALWAYS check coverage before reporting success: SHACL also says
+// conforms=true when no shape selected any node at all.
+if (report.coverage.totalFocusNodes === 0) console.warn("nothing was checked");
 ```
+
+### Why `schema` matters (vacuous conformance)
+
+SHACL selects focus nodes by explicit `rdf:type` and by `rdfs:subClassOf`
+triples *in the data graph*; it does no RDFS reasoning. EPCIS 2.0 JSON-LD
+uses concrete event classes (`ObjectEvent`) while shapes usually target
+`EPCISEvent`, and leaves nested nodes (`sensorMetadata`, `sensorReport`,
+`readPoint`, …) untyped. Without `schema`, such shapes match nothing and
+every document "conforms". `entailment.ts` adds the missing
+`rdfs:subClassOf`, `rdfs:range`-derived `rdf:type` and vocabulary
+individual facts before validation; `coverage.ts` reports what was
+actually checked.
 
 No build step, no React, no bundler-specific configuration required
 beyond whatever your project already uses for TypeScript + npm packages.
@@ -43,7 +60,10 @@ beyond whatever your project already uses for TypeScript + npm packages.
 |---|---|
 | `types.ts` | Shared types — `ValidationReport`, `ValidationResultItem`, etc. |
 | `rdf.ts` | `parseJsonLd`, `parseTurtle`, `parseRdfText` (format-sniffing wrapper). `parseJsonLd`/`parseRdfText` accept an optional `documentLoader` to control how remote `@context` URLs get resolved — the host app can inject its own resolution strategy (e.g. a known url→file map) without this module needing to know anything about it; omit it to use jsonld.js's normal fetch-based default. |
-| `shaclEngine.ts` | `validate(shapeQuads, dataQuads)` — wraps `rdf-validate-shacl`, returns a plain report |
+| `shaclEngine.ts` | `validate(shapeQuads, dataQuads, { schema? })` — wraps `rdf-validate-shacl`, returns a plain report including `coverage` and `inferredTypeCount` |
+| `coverage.ts` | `computeShapeCoverage(shapeQuads, dataQuads)` — focus-node count per shape (mirrors the engine's target logic); distinguishes "conforms" from "nothing checked" |
+| `entailment.ts` | `RdfsSchema`, `applyRdfsTyping`, `mergeSchemas` — minimal RDFS typing (subClassOf, range, declared individuals) so SHACL targets and `sh:class` can match |
+| `epcisSchema.ts` | `EPCIS_CORE_SCHEMA` — generated from the official EPCIS 2.0 ontology by `scripts/generate-epcis-schema.mjs` |
 | `inferShapes.ts` | `inferShapesFromOntology(terms)` — heuristic SHACL shapes from OWL/RDFS classes+properties, for when no real SHACL file exists. **Always present shapes from this function to end users as estimated, not authoritative** — see the doc comment on the function for why. |
 | `detectDomain.ts` | `detectLikelyDomains(dataQuads, candidates)` — ranks known vocabularies by how many of their term IRIs appear in a data graph, for auto-detecting which shapes apply to arbitrary data |
 

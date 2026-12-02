@@ -46,6 +46,35 @@ export interface ValidationReport {
    * mixing the two would make an incomplete validation look complete.
    */
   engineWarnings: string[];
+  /**
+   * How many focus nodes each shape actually selected. `conforms: true`
+   * with `coverage.totalFocusNodes === 0` means *nothing was checked* —
+   * the UI must never present that as "data conforms". See coverage.ts.
+   */
+  coverage: ShapeCoverage;
+  /** rdf:type facts added before validation via RDFS range typing — see entailment.ts. 0 when no schema was supplied. */
+  inferredTypeCount: number;
+}
+
+export interface ShapeCoverageEntry {
+  /** Shape IRI or blank-node id. */
+  shape: string;
+  /** sh:name of the shape, if any. */
+  name?: string;
+  targets: Array<{
+    kind: "targetClass" | "targetNode" | "targetSubjectsOf" | "targetObjectsOf" | "implicitClass";
+    value: string;
+  }>;
+  focusNodeCount: number;
+}
+
+export interface ShapeCoverage {
+  /** Every (non-deactivated) shape that declares a target, least-matched first. */
+  shapes: ShapeCoverageEntry[];
+  totalShapes: number;
+  matchedShapes: number;
+  /** Distinct focus nodes across all shapes. */
+  totalFocusNodes: number;
 }
 
 export interface ShapeSource {

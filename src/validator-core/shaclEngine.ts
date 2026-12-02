@@ -2,6 +2,8 @@ import type { Quad, Term } from "n3";
 // @rdfjs/dataset ships no TypeScript types; ambient declaration below.
 import rdfDataset from "@rdfjs/dataset";
 import type { Severity, ValidationReport, ValidationResultItem } from "./types";
+import { computeShapeCoverage } from "./coverage";
+import { applyRdfsTyping, type RdfsSchema } from "./entailment";
 
 // rdf-validate-shacl has official types but they require a real rdfjs
 // DatasetCore (not a bare array) for both the constructor and .validate().
@@ -85,14 +87,38 @@ function stripUnsupportedConstraints(shapeQuads: Quad[]): { quads: Quad[]; warni
   return { quads, warnings };
 }
 
+export interface ValidateOptions {
+  /**
+   * RDFS schema (class hierarchy + property ranges) used to type data
+   * nodes before validation, so sh:targetClass can match nodes whose
+   * class is only implied by the vocabulary — see entailment.ts. Pass
+   * EPCIS_CORE_SCHEMA (merged with the domains' own schemas) for EPCIS data.
+   */
+  schema?: RdfsSchema;
+}
+
 /**
  * Runs SHACL validation of `dataQuads` against `shapeQuads` and returns a
  * plain, JSON-serializable report — no rdfjs terms leak out, so the UI
  * layer (and anything that wants to persist/transmit a report) doesn't
  * need to know anything about the RDF/JS data model.
+ *
+ * The report always carries `coverage`: callers must check
+ * `coverage.totalFocusNodes` before telling anyone the data "conforms".
  */
-export async function validate(shapeQuads: Quad[], dataQuads: Quad[]): Promise<ValidationReport> {
+export async function validate(
+  shapeQuads: Quad[],
+  dataQuads: Quad[],
+  options: ValidateOptions = {}
+): Promise<ValidationReport> {
   const { quads: usableShapeQuads, warnings: engineWarnings } = stripUnsupportedConstraints(shapeQuads);
+
+  let inferredTypeCount = 0;
+  if (options.schema) {
+    const entailed = applyRdfsTyping(dataQuads, options.schema);
+    dataQuads = [...dataQuads, ...entailed.quads];
+    inferredTypeCount = entailed.inferredTypeCount;
+  }
 
   // Dynamic import: this pulls in the whole SHACL engine + its
   // dependency tree, which is worth keeping out of the main app bundle
@@ -138,5 +164,7 @@ export async function validate(shapeQuads: Quad[], dataQuads: Quad[]): Promise<V
     else counts.infos++;
   }
 
-  return { conforms: report.conforms, results, counts, engineWarnings };
+  const coverage = computeShapeCoverage(usableShapeQuads, dataQuads);
+
+  return { conforms: report.conforms, results, counts, engineWarnings, coverage, inferredTypeCount };
 }

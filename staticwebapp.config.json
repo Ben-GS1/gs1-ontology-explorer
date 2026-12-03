@@ -35,9 +35,6 @@
     "Referrer-Policy": "strict-origin-when-cross-origin",
     "Permissions-Policy": "camera=(), microphone=(), geolocation=(), interest-cohort=()",
     "Cross-Origin-Opener-Policy": "same-origin",
-    "Cross-Origin-Resource-Policy": "same-site"
-  },
-  "responseOverrides": {
-    "404": { "redirect": "/voc/", "statusCode": 302 }
+    "Cross-Origin-Resource-Policy": "cross-origin"
   }
 }

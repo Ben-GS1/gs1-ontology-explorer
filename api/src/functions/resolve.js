@@ -33,6 +33,23 @@ const MEDIA_TYPE_TO_KIND = {
 const NO_STORE = { "Cache-Control": "no-store" };
 
 /**
+ * CORS headers added to every resolver response, including the 303
+ * redirects. Browsers check Access-Control-Allow-Origin on the redirect
+ * response itself before following it, so the GitHub Pages target already
+ * sending "*" is not enough: without this, cross-origin fetch() calls from
+ * other sites (e.g. https://gs1-epcis-reg.org, https://gs1-epcis-ds.org)
+ * to https://ref.gs1.ch/voc/... fail with a CORS error. The vocabularies
+ * are public, unauthenticated Linked Data, so any origin may read them.
+ */
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, OPTIONS",
+  "Access-Control-Allow-Headers": "Accept, Content-Type",
+  "Access-Control-Expose-Headers": "Location",
+  "Access-Control-Max-Age": "86400",
+};
+
+/**
  * Single entry point for every public path under the resolver host, all
  * of which now live under the /voc prefix (https://ref.gs1.ch/voc/...).
  * Two distinct request shapes are handled here, both driven entirely by
@@ -173,9 +190,17 @@ function safePathname(url) {
   }
 }
 
+async function resolveWithCors(request, context) {
+  if (request.method === "OPTIONS") {
+    return { status: 204, headers: CORS_HEADERS };
+  }
+  const response = await resolve(request, context);
+  return { ...response, headers: { ...CORS_HEADERS, ...(response.headers || {}) } };
+}
+
 app.http("resolve", {
   route: "resolve",
-  methods: ["GET"],
+  methods: ["GET", "OPTIONS"],
   authLevel: "anonymous",
-  handler: resolve,
+  handler: resolveWithCors,
 });

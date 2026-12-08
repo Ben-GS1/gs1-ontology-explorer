@@ -1,14 +1,14 @@
 import { useMemo, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { Helmet } from "react-helmet-async";
 import { sectorByCode } from "@/config/sectors";
 import { useDomain, useDomainMetadata, useDomainTermsAtVersion, useDomains, useSectors } from "@/hooks/useRegistry";
 import { domainDisplayLabel } from "@/config/domains";
-import { deprecatedVersionTags, versionTagOf, type VersionOption } from "@/lib/registryClient";
+import { buildVersionQuery, deprecatedVersionTags, versionTagOf, type VersionOption } from "@/lib/registryClient";
 import { languagesIn, pickLocalized } from "@/lib/localized";
 import { termMatchesQuery } from "@/lib/search";
-import { useContentLanguages } from "@/hooks/useContentLanguage";
+import { appendContentLanguage, CONTENT_LANG_PARAM, useContentLanguages } from "@/hooks/useContentLanguage";
 import { ContentLanguageSelect } from "@/components/ContentLanguageSelect";
 import { Breadcrumbs } from "@/components/Breadcrumbs";
 import { ArtifactList } from "@/components/ArtifactList";
@@ -20,6 +20,7 @@ import type { Artifact } from "@/types/registry";
 export function DomainPage() {
   const { domainSlug = "" } = useParams();
   const { t } = useTranslation(["common", "sectors", "errors"]);
+  const [searchParams] = useSearchParams();
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<Artifact["status"]>("current");
   const [versionTag, setVersionTag] = useState<string | undefined>(undefined);
@@ -69,6 +70,13 @@ export function DomainPage() {
   // now. "deprecated" only appears once there's actual history to browse.
   const availableStatuses: Artifact["status"][] = ["current", "staging"];
   if (domain.artifacts.some((a) => a.status === "deprecated")) availableStatuses.push("deprecated");
+
+  // Link to the semantic-web graph of this domain, at the state/version and content language currently shown.
+  const graphLink = (() => {
+    const versionQuery = buildVersionQuery(status, effectiveVersionTag);
+    const query = versionQuery ? `${versionQuery}&view=graph` : "?view=graph";
+    return `/${domain.slug}${appendContentLanguage(query, searchParams.get(CONTENT_LANG_PARAM))}`;
+  })();
 
   const artifactsForStatus = domain.artifacts.filter(
     (a) => a.status === status && (status !== "deprecated" || versionTagOf(a) === effectiveVersionTag)
@@ -124,6 +132,19 @@ export function DomainPage() {
               </button>
             ))}
           </div>
+          <Link
+            to={graphLink}
+            className="inline-flex items-center gap-1.5 rounded border border-signal bg-signal px-3 py-1.5 text-xs font-medium text-white shadow-card hover:bg-signal-dim"
+            title={t("graph.openTitle")}
+          >
+            <svg aria-hidden width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+              <circle cx="3.5" cy="4" r="2" />
+              <circle cx="12.5" cy="3.5" r="2" />
+              <circle cx="8" cy="12.5" r="2" />
+              <path d="M5.3 4.9 7 10.7M10.9 4.9 9 10.7M5.5 3.9h5" />
+            </svg>
+            {t("graph.open")}
+          </Link>
           {status === "deprecated" && versionTags.length > 1 && (
             <select
               value={effectiveVersionTag}

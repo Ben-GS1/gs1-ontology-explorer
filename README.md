@@ -284,6 +284,41 @@ a specific Deprecated version silently dropped you back to Current. The
 Permalink shown on a term page is likewise now specific to the version
 being viewed, not always "current".
 
+## 2h-4. Semantic graph viewer
+
+Every domain overview has a **Semantic graph** button. It opens the
+domain's ontology/vocabulary as an interactive semantic-web graph at
+`/voc/{domain}?view=graph` (keeping `?status=`, `&v=` and `&lng=`), so
+links to a specific version's graph are shareable. A query parameter
+rather than a path of its own, because `/voc/{domain}/{anything}` is
+already the term route — no change to `api/resolve` or
+`staticwebapp.config.json` was needed.
+
+- **Model** — `src/lib/ontologyGraph.ts` turns the parsed `VocabTerm[]`
+  into nodes and edges (pure, unit-tested in
+  `src/lib/__tests__/ontologyGraph.test.ts`). Notation loosely follows
+  VOWL: classes are circles, properties small boxes connected by
+  *domain* (dashed) and *range* (arrow) edges, datatypes yellow
+  rectangles (one per property, so `xsd:string` never becomes a hub),
+  external terms (`gs1:`, `schema:`, `owl:Thing`, …) dashed, subclass
+  arrows hollow triangles, deprecated terms red-bordered.
+- **Rendering** — `src/pages/OntologyGraphPage.tsx`, using Cytoscape.js
+  with the fCoSE force-directed layout. Lazy-loaded like the validator,
+  so it adds nothing to normal page loads.
+- **Click** on any element of the domain (node, or property arrow) opens
+  the existing term detail view at the same version/language. External
+  terms pointing into another registry domain (`https://ref.gs1.ch/voc/disco/…`)
+  open that domain's term page; other external terms open their known
+  definition (schema.org, ref.gs1.org, W3C) in a new tab.
+- **Controls** — search/highlight, layouts (force-directed, hierarchy,
+  concentric, circle), *Properties as arrows* (VOWL-style labelled
+  domain→range edges), *Code values* (SKOS concepts / individuals, off by
+  default — can be hundreds), *External terms*, *See-also links*
+  (`rdfs:seeAlso`, `sai:usedWithLinkType`), zoom/fit, PNG export, full
+  screen, hover-highlighting of neighbours with a tooltip.
+
+---
+
 ## 2i. SHACL Validator
 
 `/validate` — upload a file, drag-and-drop it, or paste a URL (fetched

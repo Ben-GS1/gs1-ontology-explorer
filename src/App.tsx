@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect } from "react";
-import { Routes, Route, useLocation, useNavigate } from "react-router-dom";
+import { Routes, Route, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { Header } from "@/components/Header";
 import { HomePage } from "@/pages/HomePage";
 import { SectorPage } from "@/pages/SectorPage";
@@ -14,6 +14,31 @@ import { LoadingBlock } from "@/components/StateBlocks";
 // browsing ontologies never need, so it's kept out of the main bundle
 // until someone actually opens /validate.
 const ValidatePage = lazy(() => import("@/pages/ValidatePage").then((m) => ({ default: m.ValidatePage })));
+
+// Lazy-loaded for the same reason: the graph viewer pulls in Cytoscape and
+// its force-directed layout, only needed once someone opens a graph.
+const OntologyGraphPage = lazy(() =>
+  import("@/pages/OntologyGraphPage").then((m) => ({ default: m.OntologyGraphPage }))
+);
+
+/**
+ * The semantic-web graph of a domain lives at /{domain}?view=graph rather
+ * than at a path of its own: /{domain}/{anything} is already the term
+ * route (a term could legitimately be called "graph"), and the resolver
+ * Function already serves the app shell for /voc/{domain} — so no change
+ * to api/resolve or staticwebapp.config.json is needed for this view.
+ */
+function DomainRoute() {
+  const [searchParams] = useSearchParams();
+  if (searchParams.get("view") === "graph") {
+    return (
+      <Suspense fallback={<LoadingBlock />}>
+        <OntologyGraphPage />
+      </Suspense>
+    );
+  }
+  return <DomainPage />;
+}
 
 /**
  * Term IRIs in this app's own vocabularies commonly use the "hash URI"
@@ -78,7 +103,7 @@ export function App() {
             }
           />
           <Route path="/sector/:sectorCode" element={<SectorPage />} />
-          <Route path="/:domainSlug" element={<DomainPage />} />
+          <Route path="/:domainSlug" element={<DomainRoute />} />
           <Route path="/:domainSlug/:termName" element={<TermPage />} />
           <Route path="*" element={<NotFoundPage />} />
         </Routes>

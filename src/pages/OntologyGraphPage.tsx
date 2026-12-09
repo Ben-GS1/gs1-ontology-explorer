@@ -1,24 +1,30 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { Helmet } from "react-helmet-async";
+import { useQueries } from "@tanstack/react-query";
 import cytoscape, { type Core, type ElementDefinition, type EventObject, type StylesheetJson } from "cytoscape";
 import fcose from "cytoscape-fcose";
 import { sectorByCode } from "@/config/sectors";
 import { domainDisplayLabel } from "@/config/domains";
+import { EXTERNAL_VOCABULARIES, type ExternalVocabularySource } from "@/config/externalVocabularies";
 import { useDomain, useDomainMetadata, useDomainTermsAtVersion, useDomains, useSectors } from "@/hooks/useRegistry";
 import { buildVersionQuery, deprecatedVersionTags } from "@/lib/registryClient";
 import { languagesIn, pickLocalized } from "@/lib/localized";
 import { appendContentLanguage, CONTENT_LANG_PARAM, useContentLanguages } from "@/hooks/useContentLanguage";
 import { buildOntologyGraph, classifyTerm, type GraphEdge, type GraphNode, type GraphNodeKind, type GraphEdgeKind } from "@/lib/ontologyGraph";
+import { loadExternalVocabulary, neighbourhoodOf, sourceFor, toExternalCurie } from "@/lib/externalVocab";
 import { Breadcrumbs } from "@/components/Breadcrumbs";
 import { ContentLanguageSelect } from "@/components/ContentLanguageSelect";
 import { LoadingBlock, ErrorBlock } from "@/components/StateBlocks";
-import type { Artifact } from "@/types/registry";
+import type { Artifact, VocabTerm } from "@/types/registry";
 
 cytoscape.use(fcose);
 
 type LayoutName = "fcose" | "breadthfirst" | "concentric" | "circle";
+
+/** URL parameter holding the external terms whose relations are loaded, e.g. ?ext=schema:CheckAction,epcis:SensorReport */
+const EXT_PARAM = "ext";
 
 /** Palette mirrors tailwind.config.ts (ink / signal / ledger) so the graph reads as part of the app. */
 const C = {
@@ -40,6 +46,9 @@ const C = {
   rust: "#A64B3C",
   datatype: "#B5962E",
   datatypeBg: "#FBF3D5",
+  /** Terms loaded from an external vocabulary. */
+  indigo: "#4F5D95",
+  indigoBg: "#E8EBF6",
 };
 
 const FONT = '"IBM Plex Sans", system-ui, sans-serif';
@@ -48,15 +57,17 @@ const STYLE: StylesheetJson = [
   {
     selector: "node",
     style: {
-      label: "data(label)",
+      // "Label\nprefix:id" — see caption in the elements mapping below.
+      label: "data(caption)",
       "font-family": FONT,
       "font-size": 11,
+      "line-height": 1.25,
       color: C.ink900,
       "text-valign": "bottom",
       "text-halign": "center",
       "text-margin-y": 4,
-      "text-wrap": "ellipsis",
-      "text-max-width": "140px",
+      "text-wrap": "wrap",
+      "text-max-width": "170px",
       "text-background-color": "#FFFFFF",
       "text-background-opacity": 0.75,
       "text-background-padding": "1px",
@@ -90,7 +101,16 @@ const STYLE: StylesheetJson = [
     selector: 'node[kind = "external"]',
     style: { shape: "ellipse", width: 22, height: 22, "background-color": C.ink50, "border-color": C.ink400, "border-style": "dashed", color: C.ink500, "font-style": "italic" },
   },
-  { selector: "node[?deprecated]", style: { "border-color": C.rust, "border-style": "double", "border-width": 3 } },
+  // External reference whose vocabulary can be loaded — double-click (or the panel) loads its relations.
+  { selector: 'node[kind = "external"][?expandable]', style: { "border-color": C.indigo, "border-width": 2 } },
+  // Terms loaded from an external vocabulary keep their shape, in indigo.
+  { selector: 'node[origin = "loaded"]', style: { "background-color": C.indigoBg, "border-color": C.indigo, color: "#2E3762" } },
+  { selector: "node[?expanded]", style: { "border-width": 3.5, "border-style": "double" } },
+  // Deprecated: greyed out, but with all their relations still drawn.
+  {
+    selector: "node[?deprecated]",
+    style: { "background-color": C.ink100, "border-color": C.ink300, "border-style": "dashed", color: C.ink400, "font-weight": 400, "background-opacity": 0.7 },
+  },
 
   {
     selector: "edge",
@@ -114,7 +134,7 @@ const STYLE: StylesheetJson = [
   {
     selector: 'edge[kind = "property"]',
     style: {
-      label: "data(label)",
+      label: "data(caption)",
       "line-color": C.signal,
       "target-arrow-color": C.signal,
       width: 1.6,
@@ -122,8 +142,8 @@ const STYLE: StylesheetJson = [
       "text-background-color": "#FFFFFF",
       "text-background-opacity": 0.9,
       "text-background-padding": "2px",
-      "text-wrap": "ellipsis",
-      "text-max-width": "120px",
+      "text-wrap": "wrap",
+      "text-max-width": "160px",
     },
   },
   { selector: 'edge[kind = "instanceOf"]', style: { "line-color": C.moss, "target-arrow-color": C.moss, "line-style": "dotted" } },
@@ -131,11 +151,13 @@ const STYLE: StylesheetJson = [
   { selector: 'edge[kind = "broader"], edge[kind = "narrower"], edge[kind = "related"]', style: { "line-color": C.moss, "target-arrow-color": C.moss } },
   { selector: 'edge[kind = "equivalent"]', style: { "line-color": C.teal, "line-style": "dashed", "target-arrow-shape": "none", "source-arrow-shape": "none", width: 2 } },
   { selector: 'edge[kind = "seeAlso"], edge[kind = "usedWithLinkType"]', style: { "line-color": C.ink200, "target-arrow-color": C.ink200, "line-style": "dashed", width: 1 } },
+  { selector: "edge[?deprecated]", style: { "line-color": C.ink200, "target-arrow-color": C.ink200, color: C.ink400 } },
 
   { selector: ".faded", style: { opacity: 0.12 } },
   { selector: "node.hover, node.match", style: { "border-width": 3, "border-color": C.signal, "z-index": 10 } },
   { selector: "edge.hover", style: { width: 2.6, "z-index": 10 } },
   { selector: "node.match", style: { "background-color": C.signalBg, "font-weight": 700 } },
+  { selector: "node.focus", style: { "border-width": 4, "border-color": C.indigo, "z-index": 10 } },
 ];
 
 const NODE_KINDS: GraphNodeKind[] = ["class", "property", "scheme", "concept", "individual", "datatype", "external"];
@@ -155,7 +177,7 @@ const EDGE_KINDS: GraphEdgeKind[] = [
   "usedWithLinkType",
 ];
 
-function layoutOptions(name: LayoutName, nodeCount: number): cytoscape.LayoutOptions {
+function layoutOptions(name: LayoutName, nodeCount: number, incremental = false): cytoscape.LayoutOptions {
   const animate = nodeCount < 250;
   switch (name) {
     case "breadthfirst":
@@ -176,19 +198,24 @@ function layoutOptions(name: LayoutName, nodeCount: number): cytoscape.LayoutOpt
       return {
         name: "fcose",
         quality: "proof",
-        randomize: true,
+        // Incremental: start from the previous positions, so loading an
+        // external term's relations doesn't scramble the whole picture.
+        randomize: !incremental,
         animate,
         animationDuration: 600,
         padding: 30,
         nodeDimensionsIncludeLabels: true,
         nodeRepulsion: () => 9000,
-        idealEdgeLength: (e: cytoscape.EdgeSingular) => (e.data("kind") === "property" ? 160 : 70),
+        idealEdgeLength: (e: cytoscape.EdgeSingular) => (e.data("kind") === "property" ? 170 : 80),
         edgeElasticity: () => 0.45,
         gravity: 0.3,
         numIter: 2500,
       } as unknown as cytoscape.LayoutOptions;
   }
 }
+
+/** Data of the clicked/hovered element, as stored on Cytoscape elements. */
+type ElementData = Partial<Omit<GraphNode, "kind"> & Omit<GraphEdge, "kind">> & { kind?: GraphNodeKind | GraphEdgeKind; caption?: string; clickable?: boolean };
 
 interface HoverInfo {
   x: number;
@@ -197,6 +224,19 @@ interface HoverInfo {
   subtitle?: string;
   description?: string;
   action?: string;
+  deprecated?: boolean;
+  sourceLabel?: string;
+}
+
+/** An external term selected in the graph — shown in the side panel with "load relations". */
+interface SelectedExternal {
+  id: string;
+  label: string;
+  description?: string;
+  sourceLabel?: string;
+  externalUrl?: string;
+  deprecated?: boolean;
+  loadable: boolean;
 }
 
 export function OntologyGraphPage() {
@@ -219,15 +259,95 @@ export function OntologyGraphPage() {
   const [includeIndividuals, setIncludeIndividuals] = useState(false);
   const [includeExternal, setIncludeExternal] = useState(true);
   const [includeAnnotations, setIncludeAnnotations] = useState(false);
+  const [includeDeprecated, setIncludeDeprecated] = useState(true);
   const [layout, setLayout] = useState<LayoutName>("fcose");
   const [query, setQuery] = useState("");
   const [hover, setHover] = useState<HoverInfo | null>(null);
+  const [selected, setSelected] = useState<SelectedExternal | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [externalInput, setExternalInput] = useState("");
+  const [externalInputError, setExternalInputError] = useState<string | null>(null);
+  const [focusId, setFocusId] = useState<string | null>(null);
 
   const wrapperRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const cyRef = useRef<Core | null>(null);
+  /** Node positions of the previous render, so graph updates are laid out incrementally. */
+  const positionsRef = useRef(new Map<string, cytoscape.Position>());
 
+  // --- External vocabularies -------------------------------------------------
+  const expandedIds = useMemo(
+    () => Array.from(new Set((searchParams.get(EXT_PARAM) ?? "").split(",").map((s) => s.trim()).filter(Boolean))),
+    [searchParams]
+  );
+  const neededSources = useMemo(() => {
+    const bySource = new Map<string, ExternalVocabularySource>();
+    for (const id of expandedIds) {
+      const src = sourceFor(id);
+      if (src) bySource.set(src.prefix, src);
+    }
+    return Array.from(bySource.values());
+  }, [expandedIds]);
+  const externalQueries = useQueries({
+    queries: neededSources.map((source) => ({
+      queryKey: ["external-vocabulary", source.prefix, source.url],
+      queryFn: () => loadExternalVocabulary(source),
+      staleTime: Infinity,
+      gcTime: Infinity,
+      retry: 1,
+    })),
+  });
+  const indexByPrefix = new Map(neededSources.map((s, i) => [s.prefix, externalQueries[i]] as const));
+  const loadingSources = neededSources.filter((s) => indexByPrefix.get(s.prefix)?.isLoading).map((s) => s.label);
+  const failedSources = neededSources.filter((s) => indexByPrefix.get(s.prefix)?.isError).map((s) => s.label);
+  const externalDataKey = externalQueries.map((q) => q.dataUpdatedAt).join(",");
+
+  const { externalTerms, notFoundIds } = useMemo(() => {
+    const termsOut = new Map<string, VocabTerm>();
+    const missing: string[] = [];
+    for (const id of expandedIds) {
+      const src = sourceFor(id);
+      const index = src ? indexByPrefix.get(src.prefix)?.data : undefined;
+      if (!index) continue;
+      const found = neighbourhoodOf(index, id);
+      if (found.length === 0) missing.push(id);
+      for (const term of found) termsOut.set(term.id, term);
+    }
+    return { externalTerms: Array.from(termsOut.values()), notFoundIds: missing };
+    // indexByPrefix is rebuilt every render; externalDataKey captures when its data actually changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [expandedIds, externalDataKey]);
+
+  const setExpanded = (ids: string[]) => {
+    const next = new URLSearchParams(searchParams);
+    if (ids.length) next.set(EXT_PARAM, ids.join(","));
+    else next.delete(EXT_PARAM);
+    setSearchParams(next, { replace: true });
+  };
+  const toggleExpanded = (id: string) => {
+    if (expandedIds.includes(id)) {
+      setExpanded(expandedIds.filter((x) => x !== id));
+    } else {
+      setExpanded([...expandedIds, id]);
+      setFocusId(id);
+    }
+  };
+
+  const onLoadExternal = (e: FormEvent) => {
+    e.preventDefault();
+    const id = toExternalCurie(externalInput);
+    if (!id) return;
+    if (!sourceFor(id)) {
+      setExternalInputError(t("graph.external.unknownPrefix", { prefixes: EXTERNAL_VOCABULARIES.map((s) => `${s.prefix}:`).join(", ") }));
+      return;
+    }
+    setExternalInputError(null);
+    setExternalInput("");
+    if (!expandedIds.includes(id)) setExpanded([...expandedIds, id]);
+    setFocusId(id);
+  };
+
+  // --- Graph model -------------------------------------------------------------
   const graph = useMemo(
     () =>
       buildOntologyGraph(termsQuery.data ?? [], {
@@ -235,10 +355,13 @@ export function OntologyGraphPage() {
         includeIndividuals,
         includeExternal,
         includeAnnotations,
+        includeDeprecated,
         languages: contentLanguages,
         knownDomains: manifest?.domains ?? [],
+        externalTerms,
+        expandedIds,
       }),
-    [termsQuery.data, propertiesAsEdges, includeIndividuals, includeExternal, includeAnnotations, contentLanguages, manifest]
+    [termsQuery.data, propertiesAsEdges, includeIndividuals, includeExternal, includeAnnotations, includeDeprecated, contentLanguages, manifest, externalTerms, expandedIds]
   );
 
   const availableLanguages = useMemo(
@@ -246,50 +369,124 @@ export function OntologyGraphPage() {
     [termsQuery.data]
   );
 
-  // Code-list values / individuals hidden by default — shown as a count so it's clear they exist.
+  // Code-list values / individuals and deprecated terms that are hidden — shown as counts so it's clear they exist.
   const hiddenIndividuals = useMemo(
     () => (includeIndividuals ? 0 : (termsQuery.data ?? []).filter((term) => ["concept", "individual"].includes(classifyTerm(term))).length),
     [termsQuery.data, includeIndividuals]
   );
+  const deprecatedCount = useMemo(() => (termsQuery.data ?? []).filter((term) => term.termStatus === "deprecated").length, [termsQuery.data]);
+
+  // Positions belong to one domain/version — start fresh when either changes.
+  useEffect(() => {
+    positionsRef.current = new Map();
+  }, [domainSlug, status, versionTag]);
 
   // Query string carried into every term link, so the detail view opens at the same version/language.
   const termQueryString = appendContentLanguage(buildVersionQuery(status, versionTag), searchParams.get(CONTENT_LANG_PARAM));
 
-  // Latest navigation callbacks, read from inside Cytoscape event handlers (which are bound once per instance).
-  const openRef = useRef<(data: { termLocalName?: string; otherDomain?: GraphNode["otherDomain"]; externalUrl?: string }) => void>(() => {});
-  openRef.current = (data) => {
-    if (data.termLocalName) navigate(`/${domainSlug}/${data.termLocalName}${termQueryString}`);
-    else if (data.otherDomain) navigate(`/${data.otherDomain.slug}/${data.otherDomain.localName}${appendContentLanguage("", searchParams.get(CONTENT_LANG_PARAM))}`);
-    else if (data.externalUrl) window.open(data.externalUrl, "_blank", "noopener,noreferrer");
+  // Latest callbacks, read from inside Cytoscape event handlers (which are bound once per instance).
+  const handlersRef = useRef({
+    open: (_data: ElementData) => {},
+    expand: (_id: string) => {},
+    actionLabel: (_data: ElementData): string | undefined => undefined,
+    kindLabel: (k: string) => k,
+  });
+  handlersRef.current = {
+    open: (data) => {
+      if (data.termLocalName) {
+        navigate(`/${domainSlug}/${data.termLocalName}${termQueryString}`);
+      } else if (data.otherDomain) {
+        navigate(`/${data.otherDomain.slug}/${data.otherDomain.localName}${appendContentLanguage("", searchParams.get(CONTENT_LANG_PARAM))}`);
+      } else if (data.origin === "loaded" || data.kind === "external" || (data.kind === "property" && data.displayId)) {
+        // External term: open the side panel (load relations / open definition).
+        const id = data.kind === "property" && !data.origin ? (data.displayId as string) : (data.id as string);
+        setSelected({
+          id,
+          label: data.label ?? id,
+          description: data.description,
+          sourceLabel: data.sourceLabel ?? sourceFor(id)?.label,
+          externalUrl: data.externalUrl,
+          deprecated: data.deprecated,
+          loadable: Boolean(sourceFor(id)),
+        });
+      } else if (data.externalUrl) {
+        window.open(data.externalUrl, "_blank", "noopener,noreferrer");
+      }
+    },
+    expand: (id) => {
+      if (sourceFor(id)) toggleExpanded(id);
+    },
+    actionLabel: (data) =>
+      data.termLocalName
+        ? t("graph.clickToOpen")
+        : data.otherDomain
+          ? t("graph.clickToOpenOtherDomain", { domain: data.otherDomain.slug })
+          : data.expandable || data.origin === "loaded"
+            ? data.expanded
+              ? t("graph.external.clickExpanded")
+              : t("graph.external.clickToLoad")
+            : data.externalUrl
+              ? t("graph.clickToOpenExternal")
+              : undefined,
+    kindLabel: (kind) => t(`graph.kind.${kind}`),
   };
-  const actionLabelRef = useRef<(data: { termLocalName?: string; otherDomain?: GraphNode["otherDomain"]; externalUrl?: string }) => string | undefined>(() => undefined);
-  actionLabelRef.current = (data) =>
-    data.termLocalName
-      ? t("graph.clickToOpen")
-      : data.otherDomain
-        ? t("graph.clickToOpenOtherDomain", { domain: data.otherDomain.slug })
-        : data.externalUrl
-          ? t("graph.clickToOpenExternal")
-          : undefined;
-  const kindLabelRef = useRef<(kind: string) => string>((k) => k);
-  kindLabelRef.current = (kind) => t(`graph.kind.${kind}`);
 
-  // (Re)build the Cytoscape instance whenever the graph model changes.
+  // --- Cytoscape -----------------------------------------------------------------
   useEffect(() => {
     const container = containerRef.current;
     if (!container || graph.nodes.length === 0) return;
 
     const degree = new Map<string, number>();
+    const neighbours = new Map<string, string[]>();
     for (const e of graph.edges) {
       degree.set(e.source, (degree.get(e.source) ?? 0) + 1);
       degree.set(e.target, (degree.get(e.target) ?? 0) + 1);
+      neighbours.set(e.source, [...(neighbours.get(e.source) ?? []), e.target]);
+      neighbours.set(e.target, [...(neighbours.get(e.target) ?? []), e.source]);
     }
+
+    // Keep known positions; fan new nodes out around an already-placed neighbour
+    // (golden-angle spiral), so freshly loaded terms don't pile up on top of each other.
+    const known = positionsRef.current;
+    const fanned = new Map<string, number>();
+    const positionFor = (id: string): cytoscape.Position | undefined => {
+      const prev = known.get(id);
+      if (prev) return prev;
+      const anchorId = (neighbours.get(id) ?? []).find((n) => known.has(n));
+      if (!anchorId) return undefined;
+      const anchor = known.get(anchorId) as cytoscape.Position;
+      const i = fanned.get(anchorId) ?? 0;
+      fanned.set(anchorId, i + 1);
+      const angle = i * 2.39996;
+      const radius = 140 + 22 * Math.sqrt(i) * 6;
+      return { x: anchor.x + radius * Math.cos(angle), y: anchor.y + radius * Math.sin(angle) };
+    };
+    const reused = graph.nodes.filter((n) => known.has(n.id)).length;
+    const incremental = layout === "fcose" && reused > 0 && reused >= graph.nodes.length * 0.4;
+
+    const caption = (label?: string, displayId?: string) =>
+      label && displayId && displayId !== label ? `${label}\n${displayId}` : label ?? displayId ?? "";
+
+    const placed = new Set<string>();
     const elements: ElementDefinition[] = [
-      ...graph.nodes.map((n) => ({
-        group: "nodes" as const,
-        data: { ...n, degree: degree.get(n.id) ?? 0, clickable: Boolean(n.termLocalName || n.otherDomain || n.externalUrl) },
+      ...graph.nodes.map((n) => {
+        const position = incremental ? positionFor(n.id) : undefined;
+        if (position) placed.add(n.id);
+        return {
+          group: "nodes" as const,
+          data: {
+            ...n,
+            caption: caption(n.label, n.displayId),
+            degree: degree.get(n.id) ?? 0,
+            clickable: Boolean(n.termLocalName || n.otherDomain || n.externalUrl || n.expandable),
+          },
+          ...(position ? { position } : {}),
+        };
+      }),
+      ...graph.edges.map((e: GraphEdge) => ({
+        group: "edges" as const,
+        data: { ...e, caption: caption(e.label, e.displayId), clickable: Boolean(e.termLocalName || e.displayId) },
       })),
-      ...graph.edges.map((e: GraphEdge) => ({ group: "edges" as const, data: { ...e, clickable: Boolean(e.termLocalName) } })),
     ];
 
     const cy = cytoscape({
@@ -299,10 +496,18 @@ export function OntologyGraphPage() {
       minZoom: 0.08,
       maxZoom: 3,
       boxSelectionEnabled: false,
-      autoungrabify: false,
     });
     cyRef.current = cy;
-    cy.layout(layoutOptions(layout, graph.nodes.length)).run();
+    if (incremental) {
+      // New nodes without a placed neighbour start near the centre of the existing drawing.
+      const bb = cy.nodes().filter((n) => known.has(n.id())).boundingBox();
+      cy.nodes()
+        .filter((n) => !placed.has(n.id()))
+        .forEach((n) => {
+          n.position({ x: bb.x1 + Math.random() * bb.w, y: bb.y1 + Math.random() * bb.h });
+        });
+    }
+    cy.layout(layoutOptions(layout, graph.nodes.length, incremental)).run();
 
     const clearHover = () => {
       cy.elements().removeClass("faded hover");
@@ -316,27 +521,44 @@ export function OntologyGraphPage() {
       cy.elements().addClass("faded");
       neighbourhood.removeClass("faded");
       el.addClass("hover");
-      const data = el.data();
+      const data = el.data() as ElementData;
       const pos = evt.renderedPosition ?? { x: 0, y: 0 };
-      const kindText = kindLabelRef.current(data.kind);
+      const h = handlersRef.current;
+      const kindText = h.kindLabel(data.kind as string);
       setHover({
         x: pos.x,
         y: pos.y,
         title: data.label ?? kindText,
-        subtitle: [kindText, data.typeHint && data.typeHint !== data.label ? data.typeHint : undefined, data.termLocalName].filter(Boolean).join(" · "),
+        subtitle: [kindText, data.displayId && data.displayId !== data.label ? data.displayId : undefined, data.typeHint !== data.displayId ? data.typeHint : undefined]
+          .filter(Boolean)
+          .join(" · "),
         description: data.description,
-        action: actionLabelRef.current(data),
+        action: h.actionLabel(data),
+        deprecated: data.deprecated,
+        sourceLabel: data.origin === "loaded" ? data.sourceLabel : undefined,
       });
       if (data.clickable) container.style.cursor = "pointer";
     });
     cy.on("mouseout", "node, edge", clearHover);
-    cy.on("tap", "node, edge", (evt: EventObject) => openRef.current(evt.target.data()));
+    cy.on("tap", "node, edge", (evt: EventObject) => handlersRef.current.open(evt.target.data()));
+    cy.on("dbltap", "node", (evt: EventObject) => {
+      const data = evt.target.data() as ElementData;
+      if (data.expandable || data.origin === "loaded") handlersRef.current.expand(data.id as string);
+    });
     cy.on("tap", (evt: EventObject) => {
-      if (evt.target === cy) clearHover();
+      if (evt.target === cy) {
+        clearHover();
+        setSelected(null);
+      }
     });
     cy.on("pan zoom", () => setHover(null));
 
     return () => {
+      const saved = new Map<string, cytoscape.Position>();
+      cy.nodes().forEach((n) => {
+        saved.set(n.id(), { ...n.position() });
+      });
+      positionsRef.current = saved;
       cy.destroy();
       cyRef.current = null;
     };
@@ -355,6 +577,25 @@ export function OntologyGraphPage() {
     if (cy) cy.layout(layoutOptions(layout, cy.nodes().length)).run();
   }, [layout]);
 
+  // After loading an external term, bring it and its relations into view.
+  useEffect(() => {
+    const cy = cyRef.current;
+    if (!cy || !focusId) return;
+    const node = cy.getElementById(focusId);
+    if (node.empty()) return;
+    cy.nodes().removeClass("focus");
+    node.addClass("focus");
+    const timer = window.setTimeout(() => {
+      cy.animate({ fit: { eles: node.closedNeighborhood(), padding: 80 } }, { duration: 400 });
+    }, 700);
+    const clear = window.setTimeout(() => node.removeClass("focus"), 4000);
+    setFocusId(null);
+    return () => {
+      window.clearTimeout(timer);
+      window.clearTimeout(clear);
+    };
+  }, [graph, focusId]);
+
   // Search: highlight matching nodes and zoom to them.
   useEffect(() => {
     const cy = cyRef.current;
@@ -364,7 +605,7 @@ export function OntologyGraphPage() {
     if (!q) return;
     const matches = cy.nodes().filter((n) => {
       const d = n.data();
-      return [d.label, d.termLocalName, d.iri].some((v) => typeof v === "string" && v.toLowerCase().includes(q));
+      return [d.label, d.displayId, d.termLocalName, d.iri].some((v) => typeof v === "string" && v.toLowerCase().includes(q));
     });
     matches.addClass("match");
     if (matches.length > 0) cy.animate({ fit: { eles: matches.closedNeighborhood(), padding: 60 } }, { duration: 300 });
@@ -424,8 +665,23 @@ export function OntologyGraphPage() {
   const availableStatuses: Artifact["status"][] = ["current", "staging"];
   if (domain.artifacts.some((a) => a.status === "deprecated")) availableStatuses.push("deprecated");
 
+  // The side panel shows live data: once a term's vocabulary is loaded, its description etc. appear.
+  const selectedNode = selected ? graph.nodes.find((n) => n.id === selected.id) : undefined;
+  const panel = selected
+    ? {
+        ...selected,
+        label: selectedNode?.label ?? selected.label,
+        description: selectedNode?.description ?? selected.description,
+        externalUrl: selectedNode?.externalUrl ?? selected.externalUrl,
+        deprecated: selectedNode?.deprecated ?? selected.deprecated,
+        expanded: expandedIds.includes(selected.id),
+      }
+    : null;
+
   const presentNodeKinds = NODE_KINDS.filter((k) => graph.nodes.some((n) => n.kind === k));
   const presentEdgeKinds = EDGE_KINDS.filter((k) => graph.edges.some((e) => e.kind === k));
+  const hasLoaded = graph.nodes.some((n) => n.origin === "loaded");
+  const hasDeprecated = graph.nodes.some((n) => n.deprecated);
 
   return (
     <div>
@@ -448,6 +704,7 @@ export function OntologyGraphPage() {
           <p className="term-id mt-1 text-xs text-ink-400">
             {t("graph.stats", { nodes: graph.nodes.length, edges: graph.edges.length })}
             {hiddenIndividuals > 0 && <> · {t("graph.hiddenIndividuals", { count: hiddenIndividuals })}</>}
+            {!includeDeprecated && deprecatedCount > 0 && <> · {t("graph.hiddenDeprecated", { count: deprecatedCount })}</>}
           </p>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -484,7 +741,7 @@ export function OntologyGraphPage() {
             onChange={(e) => setQuery(e.target.value)}
             placeholder={t("graph.searchPlaceholder") ?? ""}
             aria-label={t("graph.searchPlaceholder") ?? ""}
-            className="w-52 rounded border border-ink-200 bg-white px-2.5 py-1 text-sm outline-none focus:border-signal"
+            className="w-48 rounded border border-ink-200 bg-white px-2.5 py-1 text-sm outline-none focus:border-signal"
           />
           <label className="flex items-center gap-1.5">
             <span className="text-ink-400">{t("graph.layout")}</span>
@@ -502,6 +759,7 @@ export function OntologyGraphPage() {
           </label>
           <Toggle checked={propertiesAsEdges} onChange={setPropertiesAsEdges} label={t("graph.propertiesAsEdges")} />
           <Toggle checked={includeIndividuals} onChange={setIncludeIndividuals} label={t("graph.showIndividuals")} />
+          <Toggle checked={includeDeprecated} onChange={setIncludeDeprecated} label={t("graph.showDeprecated")} />
           <Toggle checked={includeExternal} onChange={setIncludeExternal} label={t("graph.showExternal")} />
           <Toggle checked={includeAnnotations} onChange={setIncludeAnnotations} label={t("graph.showAnnotations")} />
           <div className="ml-auto flex items-center gap-1">
@@ -518,6 +776,57 @@ export function OntologyGraphPage() {
               {isFullscreen ? "✕" : "⛶"}
             </ToolButton>
           </div>
+        </div>
+
+        {/* External vocabularies */}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-ink-100 px-3 py-2 text-xs text-ink-600">
+          <form onSubmit={onLoadExternal} className="flex items-center gap-1.5">
+            <label htmlFor="graph-external-input" className="text-ink-400">
+              {t("graph.external.label")}
+            </label>
+            <input
+              id="graph-external-input"
+              value={externalInput}
+              onChange={(e) => {
+                setExternalInput(e.target.value);
+                setExternalInputError(null);
+              }}
+              placeholder={t("graph.external.placeholder") ?? ""}
+              className="term-id w-56 rounded border border-ink-200 bg-white px-2 py-1 text-xs outline-none focus:border-[#4F5D95]"
+            />
+            <button
+              type="submit"
+              disabled={!externalInput.trim()}
+              className="rounded border border-[#4F5D95] bg-[#4F5D95] px-2.5 py-1 font-medium text-white hover:bg-[#3E4A7A] disabled:opacity-40"
+            >
+              {t("graph.external.load")}
+            </button>
+          </form>
+          {expandedIds.map((id) => (
+            <span key={id} className="term-id inline-flex items-center gap-1 rounded-full border border-[#4F5D95]/40 bg-[#E8EBF6] py-0.5 pl-2 pr-1 text-[11px] text-[#2E3762]">
+              <button type="button" onClick={() => setFocusId(id)} title={t("graph.external.focus") ?? ""}>
+                {id}
+              </button>
+              <button
+                type="button"
+                onClick={() => setExpanded(expandedIds.filter((x) => x !== id))}
+                aria-label={t("graph.external.remove", { id }) ?? ""}
+                className="rounded-full px-1 text-[#4F5D95] hover:bg-white"
+              >
+                ×
+              </button>
+            </span>
+          ))}
+          {expandedIds.length > 1 && (
+            <button type="button" onClick={() => setExpanded([])} className="text-ink-400 underline decoration-dotted underline-offset-2 hover:text-ink-700">
+              {t("graph.external.clear")}
+            </button>
+          )}
+          {loadingSources.length > 0 && <span className="text-ink-400">{t("graph.external.loading", { sources: loadingSources.join(", ") })}</span>}
+          {failedSources.length > 0 && <span className="text-ledger-rust">{t("graph.external.failed", { sources: failedSources.join(", ") })}</span>}
+          {notFoundIds.length > 0 && <span className="text-ledger-rust">{t("graph.external.notFound", { ids: notFoundIds.join(", ") })}</span>}
+          {externalInputError && <span className="text-ledger-rust">{externalInputError}</span>}
+          {expandedIds.length === 0 && !externalInputError && <span className="text-ink-400">{t("graph.external.hint")}</span>}
         </div>
 
         {/* Canvas */}
@@ -542,10 +851,55 @@ export function OntologyGraphPage() {
               className="pointer-events-none absolute z-10 rounded border border-ink-200 bg-white/95 px-3 py-2 text-xs shadow-card"
               style={tooltipPosition(hover, containerRef.current)}
             >
-              <p className="font-display text-[13px] font-semibold text-ink-900">{hover.title}</p>
+              <p className="flex flex-wrap items-center gap-1.5 font-display text-[13px] font-semibold text-ink-900">
+                {hover.title}
+                {hover.deprecated && <DeprecatedBadge label={t("graph.deprecated")} />}
+              </p>
               {hover.subtitle && <p className="term-id mt-0.5 text-[11px] text-ink-400">{hover.subtitle}</p>}
+              {hover.sourceLabel && <p className="mt-0.5 text-[11px] text-[#4F5D95]">{t("graph.external.from", { source: hover.sourceLabel })}</p>}
               {hover.description && <p className="mt-1 line-clamp-4 leading-relaxed text-ink-600">{hover.description}</p>}
               {hover.action && <p className="mt-1.5 font-medium text-signal-dim">{hover.action}</p>}
+            </div>
+          )}
+
+          {panel && (
+            <div className="absolute right-3 top-3 z-20 w-80 rounded border border-[#4F5D95]/40 bg-white p-3 text-xs shadow-card" role="dialog" aria-label={panel.label}>
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <p className="flex flex-wrap items-center gap-1.5 font-display text-[14px] font-semibold text-ink-900">
+                    {panel.label}
+                    {panel.deprecated && <DeprecatedBadge label={t("graph.deprecated")} />}
+                  </p>
+                  <p className="term-id mt-0.5 break-all text-[11px] text-ink-400">{panel.id}</p>
+                  {panel.sourceLabel && <p className="mt-0.5 text-[11px] text-[#4F5D95]">{t("graph.external.from", { source: panel.sourceLabel })}</p>}
+                </div>
+                <button type="button" onClick={() => setSelected(null)} aria-label={t("graph.close") ?? ""} className="px-1 text-ink-400 hover:text-ink-900">
+                  ✕
+                </button>
+              </div>
+              {panel.description && <p className="mt-2 line-clamp-6 leading-relaxed text-ink-600">{panel.description}</p>}
+              <div className="mt-3 flex flex-wrap gap-2">
+                {panel.loadable ? (
+                  <button
+                    type="button"
+                    onClick={() => toggleExpanded(panel.id)}
+                    className={
+                      panel.expanded
+                        ? "rounded border border-ink-200 px-2.5 py-1 font-medium text-ink-700 hover:border-ink-400"
+                        : "rounded border border-[#4F5D95] bg-[#4F5D95] px-2.5 py-1 font-medium text-white hover:bg-[#3E4A7A]"
+                    }
+                  >
+                    {panel.expanded ? t("graph.external.hideRelations") : t("graph.external.loadRelations")}
+                  </button>
+                ) : (
+                  <span className="text-ink-400">{t("graph.external.notConfigured")}</span>
+                )}
+                {panel.externalUrl && (
+                  <a href={panel.externalUrl} target="_blank" rel="noopener noreferrer" className="rounded border border-ink-200 px-2.5 py-1 font-medium text-ink-700 hover:border-ink-400">
+                    {t("graph.external.openDefinition")} ↗
+                  </a>
+                )}
+              </div>
             </div>
           )}
         </div>
@@ -560,6 +914,18 @@ export function OntologyGraphPage() {
                 {t(`graph.kind.${k}`)}
               </span>
             ))}
+            {hasLoaded && (
+              <span className="flex items-center gap-1.5">
+                <span aria-hidden className="inline-block" style={{ background: C.indigoBg, border: `1.5px solid ${C.indigo}`, borderRadius: "50%", width: 12, height: 12 }} />
+                {t("graph.legendLoaded")}
+              </span>
+            )}
+            {hasDeprecated && (
+              <span className="flex items-center gap-1.5">
+                <span aria-hidden className="inline-block" style={{ background: C.ink100, border: `1.5px dashed ${C.ink300}`, borderRadius: "50%", width: 12, height: 12 }} />
+                {t("graph.deprecated")}
+              </span>
+            )}
             {presentEdgeKinds.map((k) => (
               <span key={k} className="flex items-center gap-1.5">
                 <EdgeSwatch kind={k} />
@@ -575,7 +941,7 @@ export function OntologyGraphPage() {
 }
 
 const TOOLTIP_WIDTH = 320;
-const TOOLTIP_HEIGHT = 150;
+const TOOLTIP_HEIGHT = 170;
 
 /** Places the tooltip beside the cursor, flipping left/up near the canvas edges so it never covers the hovered element. */
 function tooltipPosition(hover: HoverInfo, container: HTMLElement | null): CSSProperties {
@@ -584,6 +950,14 @@ function tooltipPosition(hover: HoverInfo, container: HTMLElement | null): CSSPr
   const left = hover.x + 16 + TOOLTIP_WIDTH > width ? Math.max(4, hover.x - 16 - TOOLTIP_WIDTH) : hover.x + 16;
   const top = hover.y + 16 + TOOLTIP_HEIGHT > height ? Math.max(4, hover.y - 16 - TOOLTIP_HEIGHT) : hover.y + 16;
   return { left, top, width: TOOLTIP_WIDTH };
+}
+
+function DeprecatedBadge({ label }: { label: string }) {
+  return (
+    <span className="rounded-sm border border-ledger-rust/40 bg-ledger-rust/10 px-1.5 py-px font-sans text-[10px] font-semibold uppercase tracking-wide text-ledger-rust">
+      {label}
+    </span>
+  );
 }
 
 function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {

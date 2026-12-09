@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseVocabularyDocument } from "@/lib/vocabParser";
 import { buildOntologyGraph, classifyTerm, compactIri } from "@/lib/ontologyGraph";
+import type { VocabTerm } from "@/types/registry";
 
 // Trimmed-down shapes of the real published vocabularies (bearing ontology,
 // rail vocabulary, site-access code lists) — enough to cover every node and
@@ -34,6 +35,22 @@ const doc = {
       "rdfs:range": { "@id": "disco:SectorType" },
       "rdfs:seeAlso": { "@id": "gs1:geo" },
     },
+    {
+      "@id": "ex:nominalValue",
+      "@type": ["owl:DatatypeProperty", "rdf:Property"],
+      "rdfs:label": "Nominal Value",
+      "schema:domainIncludes": [{ "@id": "schema:Observation" }, { "@id": "ex:NominalValueSet" }],
+      "rdfs:range": "xsd:decimal",
+    },
+    { "@id": "ex:NominalValueSet", "@type": "owl:Class", "rdfs:label": "Nominal Value Set" },
+    {
+      "@id": "ex:fitsOn",
+      "@type": "owl:ObjectProperty",
+      "rdfs:label": "Fits on",
+      "rdfs:domain": { "@type": "owl:Class", "owl:unionOf": { "@list": [{ "@id": "ex:Bearing" }, { "@id": "ex:NominalValueSet" }] } },
+      "rdfs:range": { "@id": "ex:MachineElement" },
+    },
+    { "@id": "ex:OldPart", "@type": "owl:Class", "rdfs:label": "Old Part", "rdfs:subClassOf": { "@id": "ex:MachineElement" }, "sw:term_status": "deprecated" },
     { "@id": "ex:noDomain", "@type": "rdf:Property", "rdfs:label": "Loose property", "rdfs:range": { "@id": "xsd:string" } },
     { "@id": "ex:ColourCode", "@type": "owl:Class", "rdfs:subClassOf": { "@id": "skos:Concept" } },
     { "@id": "ex:ColourScheme", "@type": "skos:ConceptScheme", "rdfs:label": "Colours" },
@@ -81,14 +98,14 @@ describe("buildOntologyGraph", () => {
     expect(g.nodes.find((n) => n.id === range.target)).toMatchObject({ kind: "datatype", label: "xsd:decimal" });
 
     // External terms are dashed "external" nodes; owl:Thing is one of them.
-    expect(g.nodes.find((n) => n.label === "owl:Thing")?.kind).toBe("external");
+    expect(g.nodes.find((n) => n.displayId === "owl:Thing")).toMatchObject({ kind: "external", label: "Thing", origin: "reference" });
   });
 
   it("links references into another registry domain to that domain's term page", () => {
     const g = buildOntologyGraph(terms, { knownDomains: known });
     const sector = g.nodes.find((n) => n.iri === "https://ref.gs1.ch/voc/disco/SectorType");
     expect(sector).toMatchObject({ kind: "external", otherDomain: { slug: "disco", localName: "SectorType" } });
-    const schemaProduct = g.nodes.find((n) => n.label === "schema:Product");
+    const schemaProduct = g.nodes.find((n) => n.displayId === "schema:Product");
     expect(schemaProduct?.externalUrl).toBe("https://schema.org/Product");
   });
 
@@ -130,5 +147,85 @@ describe("buildOntologyGraph", () => {
         expect(ids.has(e.target)).toBe(true);
       }
     }
+  });
+});
+
+describe("multiple domains, deprecated terms, IDs", () => {
+  it("parses schema:domainIncludes and owl:unionOf domains into relations", () => {
+    const nv = terms.find((t) => t.localName === "nominalValue")!;
+    expect(nv.relations["schema:domainIncludes"]).toEqual(["https://schema.org/Observation", "https://ref.gs1.ch/voc/rail/NominalValueSet"]);
+    const fits = terms.find((t) => t.localName === "fitsOn")!;
+    expect(fits.relations["rdfs:domain"]).toEqual(["https://ref.gs1.ch/voc/rail/Bearing", "https://ref.gs1.ch/voc/rail/NominalValueSet"]);
+  });
+
+  it("draws a domain edge to every domain of a multi-domain property", () => {
+    const g = buildOntologyGraph(terms);
+    const nv = g.nodes.find((n) => n.termLocalName === "nominalValue")!;
+    const domainSources = g.edges.filter((e) => e.kind === "domain" && e.target === nv.id).map((e) => g.nodes.find((n) => n.id === e.source)!.displayId);
+    expect(domainSources.sort()).toEqual(["ex:NominalValueSet", "schema:Observation"]);
+
+    const asEdges = buildOntologyGraph(terms, { propertiesAsEdges: true });
+    expect(asEdges.edges.filter((e) => e.kind === "property" && e.termLocalName === "nominalValue")).toHaveLength(2);
+    expect(asEdges.edges.filter((e) => e.kind === "property" && e.termLocalName === "fitsOn")).toHaveLength(2);
+  });
+
+  it("shows the ID next to the label", () => {
+    const g = buildOntologyGraph(terms);
+    expect(g.nodes.find((n) => n.termLocalName === "nominalValue")).toMatchObject({ label: "Nominal Value", displayId: "ex:nominalValue" });
+    const edge = buildOntologyGraph(terms, { propertiesAsEdges: true }).edges.find((e) => e.termLocalName === "nominalValue");
+    expect(edge).toMatchObject({ label: "Nominal Value", displayId: "ex:nominalValue" });
+  });
+
+  it("marks deprecated terms and their relations, and can hide them", () => {
+    const g = buildOntologyGraph(terms);
+    const old = g.nodes.find((n) => n.termLocalName === "OldPart")!;
+    expect(old.deprecated).toBe(true);
+    const sub = g.edges.find((e) => e.kind === "subClassOf" && e.source === old.id)!;
+    expect(sub.deprecated).toBe(true);
+    // Relations between non-deprecated terms are unaffected.
+    expect(g.edges.find((e) => e.kind === "subClassOf" && e.source.endsWith("Bearing"))?.deprecated).toBeFalsy();
+
+    const hidden = buildOntologyGraph(terms, { includeDeprecated: false });
+    expect(hidden.nodes.some((n) => n.termLocalName === "OldPart")).toBe(false);
+    expect(hidden.edges.some((e) => e.source === old.id || e.target === old.id)).toBe(false);
+  });
+});
+
+describe("loaded external terms", () => {
+  const ext = (id: string, label: string, types: string[], relations: Record<string, string[]>, deprecated = false): VocabTerm => ({
+    id,
+    localName: id.split("/").pop()!,
+    label,
+    types,
+    domainSlug: "ext:schema",
+    sourceArtifactUrl: "x",
+    relations,
+    termStatus: deprecated ? "deprecated" : undefined,
+    raw: {},
+  });
+  const observation = ext("https://schema.org/Observation", "Observation", ["rdfs:Class"], { "rdfs:subClassOf": ["schema:Intangible"] });
+  const measured = ext("https://schema.org/measuredProperty", "measuredProperty", ["rdf:Property"], {
+    "schema:domainIncludes": ["schema:Observation"],
+    "schema:rangeIncludes": ["schema:Property", "schema:Text"],
+  });
+
+  it("draws loaded terms with their relations, marked as loaded and expandable", () => {
+    const g = buildOntologyGraph(terms, { externalTerms: [observation, measured], expandedIds: ["schema:Observation"] });
+    const obs = g.nodes.find((n) => n.id === "schema:Observation")!;
+    expect(obs).toMatchObject({ origin: "loaded", kind: "class", expanded: true, sourceLabel: "schema.org", displayId: "schema:Observation" });
+    expect(obs.termLocalName).toBeUndefined();
+    // The domain's own property still points at it…
+    expect(g.edges).toContainEqual(expect.objectContaining({ kind: "domain", source: "schema:Observation", target: g.nodes.find((n) => n.termLocalName === "nominalValue")!.id }));
+    // …and its own properties, ranges and superclass are drawn.
+    expect(g.edges).toContainEqual(expect.objectContaining({ kind: "domain", source: "schema:Observation", target: "schema:measuredProperty" }));
+    expect(g.edges).toContainEqual(expect.objectContaining({ kind: "subClassOf", source: "schema:Observation", target: "schema:Intangible" }));
+    // schema:Text is a datatype box; schema:Property / schema:Intangible are expandable references.
+    expect(g.nodes.find((n) => n.id === "schema:measuredProperty::schema:Text")?.kind).toBe("datatype");
+    expect(g.nodes.find((n) => n.id === "schema:Intangible")).toMatchObject({ origin: "reference", expandable: true });
+  });
+
+  it("drops loaded terms with the external-terms toggle", () => {
+    const g = buildOntologyGraph(terms, { externalTerms: [observation], includeExternal: false });
+    expect(g.nodes.some((n) => n.origin !== "domain" && n.kind !== "datatype")).toBe(false);
   });
 });

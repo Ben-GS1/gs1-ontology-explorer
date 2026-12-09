@@ -2,6 +2,7 @@ import type { DomainEntry, VocabTerm } from "@/types/registry";
 import { localizeTerm } from "@/lib/localized";
 import { resolveTypeDefinitionUrl } from "@/lib/vocabLinks";
 import { RESOLVER_HOST } from "@/config/env";
+import { EXTERNAL_VOCABULARIES } from "@/config/externalVocabularies";
 
 /**
  * Turns a domain's parsed VocabTerm[] into a node/edge model for the
@@ -41,9 +42,21 @@ export type GraphEdgeKind =
   | "seeAlso"
   | "usedWithLinkType";
 
+/** Where a node comes from: the domain being viewed, an external vocabulary loaded on request, or a mere reference. */
+export type GraphNodeOrigin = "domain" | "loaded" | "reference";
+
 export interface GraphNode {
   id: string;
   label: string;
+  /** Compact identifier shown under the label, e.g. "rail:nominalValue". */
+  displayId: string;
+  origin: GraphNodeOrigin;
+  /** Label of the external vocabulary that can be loaded for this node (or was, for origin "loaded"). */
+  sourceLabel?: string;
+  /** External node whose vocabulary is configured — its relations can be loaded. */
+  expandable?: boolean;
+  /** External node whose relations are currently loaded. */
+  expanded?: boolean;
   kind: GraphNodeKind;
   /** Full IRI (or CURIE, where the source document's prefix couldn't be expanded). */
   iri: string;
@@ -69,6 +82,10 @@ export interface GraphEdge {
   /** The property term behind a "property" edge — opens its TermPage on click. */
   termLocalName?: string;
   description?: string;
+  /** Compact id of the property behind a "property" edge. */
+  displayId?: string;
+  /** The property behind the edge is deprecated, or either end of the edge is. */
+  deprecated?: boolean;
 }
 
 export interface OntologyGraph {
@@ -89,6 +106,12 @@ export interface BuildGraphOptions {
   languages?: readonly string[];
   /** Every domain in the manifest — lets references into a sibling domain link to that domain's term page. */
   knownDomains?: Pick<DomainEntry, "slug">[];
+  /** Include deprecated terms (drawn greyed out, with all their relations). Default true. */
+  includeDeprecated?: boolean;
+  /** Terms loaded from external vocabularies (see lib/externalVocab.ts), drawn alongside the domain's own. */
+  externalTerms?: VocabTerm[];
+  /** CURIEs of the external terms whose relations were loaded (marks them "expanded"). */
+  expandedIds?: readonly string[];
 }
 
 const NS: Record<string, string> = {
@@ -97,17 +120,19 @@ const NS: Record<string, string> = {
   owl: "http://www.w3.org/2002/07/owl#",
   skos: "http://www.w3.org/2004/02/skos/core#",
   xsd: "http://www.w3.org/2001/XMLSchema#",
-  schema: "https://schema.org/",
-  gs1: "https://ref.gs1.org/voc/",
 };
+
+/** [namespace, prefix] pairs: the W3C ones above plus every configured external vocabulary's namespaces. */
+const NAMESPACES: [string, string][] = [
+  ...Object.entries(NS).map(([prefix, ns]) => [ns, prefix] as [string, string]),
+  ...EXTERNAL_VOCABULARIES.flatMap((s) => s.namespaces.map((ns) => [ns, s.prefix] as [string, string])),
+];
 
 /** Expanded IRI -> CURIE for the well-known namespaces above; anything else is returned unchanged. */
 export function compactIri(iri: string): string {
-  for (const [prefix, base] of Object.entries(NS)) {
-    if (iri.startsWith(base) && iri.length > base.length) return `${prefix}:${iri.slice(base.length)}`;
+  for (const [ns, prefix] of NAMESPACES) {
+    if (iri.startsWith(ns) && iri.length > ns.length) return `${prefix}:${iri.slice(ns.length)}`;
   }
-  if (iri.startsWith("http://schema.org/")) return `schema:${iri.slice("http://schema.org/".length)}`;
-  if (iri.startsWith("https://gs1.org/voc/")) return `gs1:${iri.slice("https://gs1.org/voc/".length)}`;
   return iri;
 }
 
@@ -156,9 +181,29 @@ export function classifyTerm(term: Pick<VocabTerm, "types">): GraphNodeKind {
   return "individual";
 }
 
+const SCHEMA_DATATYPES = new Set(["Text", "URL", "Number", "Integer", "Float", "Boolean", "Date", "DateTime", "Time", "DataType", "XPathType", "CssSelectorType", "PronounceableText"]);
+
 function isDatatypeIri(iri: string): boolean {
   const c = compactIri(iri);
+  if (c.startsWith("schema:") && SCHEMA_DATATYPES.has(c.slice("schema:".length))) return true;
   return c.startsWith("xsd:") || c === "rdf:langString" || c === "rdfs:Literal" || c === "rdf:HTML" || c === "rdf:JSON";
+}
+
+const DOMAIN_KEYS = ["rdfs:domain", "schema:domainIncludes"];
+const RANGE_KEYS = ["rdfs:range", "schema:rangeIncludes"];
+const valuesOf = (rel: Record<string, string[]>, keys: string[]) => Array.from(new Set(keys.flatMap((k) => rel[k] ?? [])));
+
+/** Compact id shown under a node's label: the CURIE the source file used ("rail:nominalValue"), else a compacted IRI, else the local name. */
+function displayIdOf(term: VocabTerm): string {
+  const raw = term.raw?.["@id"];
+  if (typeof raw === "string" && raw.includes(":") && !raw.includes("://")) return raw;
+  const compact = compactIri(term.id);
+  return compact.includes("://") ? term.localName : compact;
+}
+
+function sourceLabelFor(id: string): string | undefined {
+  const prefix = id.includes("://") ? undefined : id.split(":")[0];
+  return EXTERNAL_VOCABULARIES.find((s) => s.prefix === prefix)?.label;
 }
 
 /** Primary, human-facing type of a term for the tooltip — prefers the most specific known type. */
@@ -193,48 +238,76 @@ export function buildOntologyGraph(terms: VocabTerm[], options: BuildGraphOption
     includeIndividuals = false,
     includeExternal = true,
     includeAnnotations = false,
+    includeDeprecated = true,
     languages = ["en"],
     knownDomains = [],
+    externalTerms = [],
+    expandedIds = [],
   } = options;
 
   const nodes = new Map<string, GraphNode>();
   const edges = new Map<string, GraphEdge>();
   const currentSlug = terms[0]?.domainSlug ?? "";
+  const expanded = new Set(expandedIds);
 
-  // 1. Every term of the domain, classified.
+  // 1. Every term to draw — the domain's own first, then loaded external
+  //    ones (a term the domain itself defines always wins).
   const termById = new Map<string, VocabTerm>();
+  const originById = new Map<string, GraphNodeOrigin>();
   const kindById = new Map<string, GraphNodeKind>();
   for (const term of terms) {
     const id = canonicalId(term.id);
     termById.set(id, term);
+    originById.set(id, "domain");
     kindById.set(id, classifyTerm(term));
   }
+  if (includeExternal) {
+    for (const term of externalTerms) {
+      const id = canonicalId(term.id);
+      if (termById.has(id) || isDatatypeIri(id)) continue; // datatypes stay per-property boxes
+      termById.set(id, term);
+      originById.set(id, "loaded");
+      kindById.set(id, classifyTerm(term));
+    }
+  }
 
-  const isVisibleTermKind = (kind: GraphNodeKind) =>
-    includeIndividuals || (kind !== "concept" && kind !== "individual");
+  const isDeprecated = (term: VocabTerm) => term.termStatus === "deprecated";
+  const isVisible = (id: string) => {
+    const kind = kindById.get(id) as GraphNodeKind;
+    const term = termById.get(id) as VocabTerm;
+    if (!includeDeprecated && isDeprecated(term)) return false;
+    return includeIndividuals || (kind !== "concept" && kind !== "individual");
+  };
 
-  // Properties that collapse into a single labelled domain→range edge.
+  // Properties that collapse into labelled domain→range edges.
   const collapsed = new Set<string>();
   if (propertiesAsEdges) {
     for (const [id, term] of termById) {
-      if (kindById.get(id) !== "property") continue;
-      if (term.relations["rdfs:domain"]?.length && term.relations["rdfs:range"]?.length) collapsed.add(id);
+      if (kindById.get(id) !== "property" || !isVisible(id)) continue;
+      if (valuesOf(term.relations, DOMAIN_KEYS).length && valuesOf(term.relations, RANGE_KEYS).length) collapsed.add(id);
     }
   }
 
   for (const [id, term] of termById) {
-    const kind = kindById.get(id) as GraphNodeKind;
-    if (!isVisibleTermKind(kind) || collapsed.has(id)) continue;
+    if (!isVisible(id) || collapsed.has(id)) continue;
+    const origin = originById.get(id) as GraphNodeOrigin;
     const { label, description } = localizeTerm(term, languages);
+    const displayId = origin === "domain" ? displayIdOf(term) : id;
     nodes.set(id, {
       id,
       label: label.text,
-      kind,
+      displayId,
+      origin,
+      kind: kindById.get(id) as GraphNodeKind,
       iri: term.id,
-      termLocalName: term.localName,
+      termLocalName: origin === "domain" ? term.localName : undefined,
+      externalUrl: origin === "loaded" ? resolveTypeDefinitionUrl(id) ?? (/^https?:\/\//.test(term.id) ? term.id : undefined) : undefined,
+      sourceLabel: origin === "loaded" ? sourceLabelFor(id) : undefined,
+      expandable: origin === "loaded" ? true : undefined,
+      expanded: origin === "loaded" ? expanded.has(id) : undefined,
       description: description?.text,
       typeHint: typeHintOf(term),
-      deprecated: term.termStatus === "deprecated",
+      deprecated: isDeprecated(term),
     });
   }
 
@@ -252,7 +325,16 @@ export function buildOntologyGraph(terms: VocabTerm[], options: BuildGraphOption
     if (isDatatypeIri(rawIri)) {
       const dtId = ownerId ? `${ownerId}::${id}` : id;
       if (!nodes.has(dtId)) {
-        nodes.set(dtId, { id: dtId, label: compactIri(rawIri), kind: "datatype", iri: rawIri, typeHint: "rdfs:Datatype", externalUrl: resolveTypeDefinitionUrl(id) });
+        nodes.set(dtId, {
+          id: dtId,
+          label: compactIri(rawIri),
+          displayId: compactIri(rawIri),
+          origin: "reference",
+          kind: "datatype",
+          iri: rawIri,
+          typeHint: "rdfs:Datatype",
+          externalUrl: resolveTypeDefinitionUrl(id),
+        });
       }
       return dtId;
     }
@@ -260,14 +342,18 @@ export function buildOntologyGraph(terms: VocabTerm[], options: BuildGraphOption
     if (!nodes.has(id)) {
       const other = otherDomainOf(rawIri, currentSlug, knownDomains);
       const compact = compactIri(rawIri);
+      const sourceLabel = other ? undefined : sourceLabelFor(compact);
       nodes.set(id, {
         id,
-        label: compact.includes("://") ? localNameOf(compact) : compact,
+        label: localNameOf(compact),
+        displayId: other ? `${other.slug}:${other.localName}` : compact.includes("://") ? localNameOf(compact) : compact,
+        origin: "reference",
         kind: "external",
         iri: rawIri,
         otherDomain: other,
+        sourceLabel,
+        expandable: Boolean(sourceLabel),
         externalUrl: other ? undefined : resolveTypeDefinitionUrl(id) ?? (/^https?:\/\//.test(rawIri) ? rawIri : undefined),
-        typeHint: other ? `${other.slug}:${other.localName}` : undefined,
       });
     }
     return id;
@@ -275,7 +361,7 @@ export function buildOntologyGraph(terms: VocabTerm[], options: BuildGraphOption
 
   const addEdge = (source: string | undefined, target: string | undefined, kind: GraphEdgeKind, extra: Partial<GraphEdge> = {}) => {
     if (!source || !target || source === target) return;
-    const id = `${kind}|${source}|${target}|${extra.termLocalName ?? ""}`;
+    const id = `${kind}|${source}|${target}|${extra.termLocalName ?? extra.displayId ?? ""}`;
     if (!edges.has(id)) edges.set(id, { id, source, target, kind, ...extra });
   };
 
@@ -283,15 +369,22 @@ export function buildOntologyGraph(terms: VocabTerm[], options: BuildGraphOption
   for (const [id, term] of termById) {
     const kind = kindById.get(id) as GraphNodeKind;
     const rel = term.relations;
+    const domains = valuesOf(rel, DOMAIN_KEYS);
+    const ranges = valuesOf(rel, RANGE_KEYS);
 
     if (collapsed.has(id)) {
       const { label, description } = localizeTerm(term, languages);
-      for (const d of rel["rdfs:domain"] ?? []) {
-        for (const r of rel["rdfs:range"] ?? []) {
+      const origin = originById.get(id);
+      // One labelled edge per domain × range — a property with two domains
+      // (rail:nominalValue: schema:Observation and rail:NominalValueSet) gets two.
+      for (const d of domains) {
+        for (const r of ranges) {
           addEdge(ensureTarget(d), ensureTarget(r, id), "property", {
             label: label.text,
-            termLocalName: term.localName,
+            displayId: origin === "domain" ? displayIdOf(term) : id,
+            termLocalName: origin === "domain" ? term.localName : undefined,
             description: description?.text,
+            deprecated: isDeprecated(term),
           });
         }
       }
@@ -303,8 +396,8 @@ export function buildOntologyGraph(terms: VocabTerm[], options: BuildGraphOption
     for (const target of rel["rdfs:subClassOf"] ?? []) addEdge(id, ensureTarget(target), "subClassOf");
     for (const target of rel["rdfs:subPropertyOf"] ?? []) addEdge(id, ensureTarget(target), "subPropertyOf");
     if (kind === "property") {
-      for (const target of rel["rdfs:domain"] ?? []) addEdge(ensureTarget(target), id, "domain");
-      for (const target of rel["rdfs:range"] ?? []) addEdge(id, ensureTarget(target, id), "range");
+      for (const target of domains) addEdge(ensureTarget(target), id, "domain");
+      for (const target of ranges) addEdge(id, ensureTarget(target, id), "range");
     }
     for (const key of ["owl:equivalentClass", "owl:equivalentProperty"]) {
       for (const target of rel[key] ?? []) addEdge(id, ensureTarget(target), "equivalent");
@@ -325,6 +418,11 @@ export function buildOntologyGraph(terms: VocabTerm[], options: BuildGraphOption
       for (const target of rel["rdfs:seeAlso"] ?? []) addEdge(id, ensureTarget(target), "seeAlso");
       for (const target of rel["sai:usedWithLinkType"] ?? []) addEdge(id, ensureTarget(target), "usedWithLinkType");
     }
+  }
+
+  // 3. Relations touching a deprecated term are drawn greyed out too.
+  for (const e of edges.values()) {
+    if (nodes.get(e.source)?.deprecated || nodes.get(e.target)?.deprecated) e.deprecated = true;
   }
 
   return { nodes: Array.from(nodes.values()), edges: Array.from(edges.values()) };

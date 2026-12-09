@@ -81,6 +81,11 @@ const LICENSE_KEYS = keyAliases("dct:license", "dcterms:license", "license", "sc
 const RELATION_KEYS: Record<string, string[]> = {
   "rdfs:domain": keyAliases("rdfs:domain", "domain"),
   "rdfs:range": keyAliases("rdfs:range", "range"),
+  // schema.org-style "soft" domain/range — GS1 vocabularies use these for
+  // properties with several domains (e.g. rail:nominalValue on both
+  // schema:Observation and rail:NominalValueSet).
+  "schema:domainIncludes": keyAliases("schema:domainIncludes", "domainIncludes"),
+  "schema:rangeIncludes": keyAliases("schema:rangeIncludes", "rangeIncludes"),
   "rdfs:subClassOf": keyAliases("rdfs:subClassOf", "subClassOf"),
   "rdfs:subPropertyOf": keyAliases("rdfs:subPropertyOf", "subPropertyOf"),
   "owl:equivalentClass": keyAliases("owl:equivalentClass", "equivalentClass"),
@@ -220,10 +225,29 @@ function extractIds(node: Record<string, unknown>, keys: string[], prefixMap: Re
   for (const key of keys) {
     for (const v of asArray(node[key])) {
       if (typeof v === "string") ids.push(expandCurie(v, prefixMap));
-      else if (isRecord(v) && "@id" in v) ids.push(expandCurie(String(v["@id"]), prefixMap));
+      else if (isRecord(v) && "@id" in v && !String(v["@id"]).startsWith("_:")) ids.push(expandCurie(String(v["@id"]), prefixMap));
+      else if (isRecord(v)) ids.push(...unionMembers(v, prefixMap));
     }
   }
   return Array.from(new Set(ids));
+}
+
+/**
+ * Members of an anonymous owl:unionOf class expression, e.g. a domain
+ * written as {"@type": "owl:Class", "owl:unionOf": {"@list": [A, B]}} —
+ * the usual OWL way of saying "domain A or B". Lets a multi-domain
+ * property show (and be graphed with) each of its domains.
+ */
+function unionMembers(node: Record<string, unknown>, prefixMap: Record<string, string>): string[] {
+  const union = node["owl:unionOf"] ?? node["unionOf"] ?? node["http://www.w3.org/2002/07/owl#unionOf"];
+  if (union === undefined) return [];
+  const list = isRecord(union) && "@list" in union ? union["@list"] : union;
+  const out: string[] = [];
+  for (const m of asArray(list as unknown)) {
+    if (typeof m === "string") out.push(expandCurie(m, prefixMap));
+    else if (isRecord(m) && typeof m["@id"] === "string") out.push(expandCurie(m["@id"], prefixMap));
+  }
+  return out;
 }
 
 function extractRelations(node: Record<string, unknown>, prefixMap: Record<string, string>): Record<string, string[]> {

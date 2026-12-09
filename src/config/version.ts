@@ -4,4 +4,4 @@
  * bump the last number by 1 for every change made to the app, starting
  * from v0.1.0.
  */
-export const APP_VERSION = "0.1.1";
+export const APP_VERSION = "0.1.2";

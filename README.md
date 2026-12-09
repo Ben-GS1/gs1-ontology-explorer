@@ -301,21 +301,50 @@ already the term route — no change to `api/resolve` or
   *domain* (dashed) and *range* (arrow) edges, datatypes yellow
   rectangles (one per property, so `xsd:string` never becomes a hub),
   external terms (`gs1:`, `schema:`, `owl:Thing`, …) dashed, subclass
-  arrows hollow triangles, deprecated terms red-bordered.
+  arrows hollow triangles, deprecated terms greyed out.
 - **Rendering** — `src/pages/OntologyGraphPage.tsx`, using Cytoscape.js
   with the fCoSE force-directed layout. Lazy-loaded like the validator,
   so it adds nothing to normal page loads.
+- **Labels** — every node shows its label and, below it, its ID
+  (`Nominal Value` / `rail:nominalValue`); property arrows likewise.
+- **Multiple domains/ranges** — `rdfs:domain`/`rdfs:range`,
+  `schema:domainIncludes`/`schema:rangeIncludes` and `owl:unionOf` domains
+  are all drawn: `rail:nominalValue` gets an edge from both
+  `schema:Observation` and `rail:NominalValueSet` (two arrows in *Properties
+  as arrows* mode). The parser now also records these, so they appear on
+  the term detail page too.
+- **Deprecated terms** (`sw:term_status "deprecated"`, and `owl:deprecated` /
+  `schema:supersededBy` in external vocabularies) are drawn greyed out,
+  their relations too, and flagged *Deprecated* in the tooltip. The
+  *Deprecated terms* toggle hides them.
 - **Click** on any element of the domain (node, or property arrow) opens
   the existing term detail view at the same version/language. External
   terms pointing into another registry domain (`https://ref.gs1.ch/voc/disco/…`)
-  open that domain's term page; other external terms open their known
-  definition (schema.org, ref.gs1.org, W3C) in a new tab.
+  open that domain's term page.
+- **External vocabularies** — type a term into *Load external term*
+  (`schema:CheckAction`, `epcis:SensorReport`, a full IRI works too), or
+  click an external node and choose *Load relations* (double-click does it
+  directly). The viewer downloads that vocabulary once and adds everything
+  that belongs to the term: for a class its whole superclass chain, direct
+  subclasses and every property with it as (soft) domain plus their
+  ranges; for a property its domains, ranges and super/subproperties.
+  Loaded terms are drawn in indigo and can be expanded further; the
+  loaded terms are listed as chips (× removes them) and kept in the URL
+  (`&ext=schema:CheckAction,epcis:SensorReport`), so the view can be
+  shared. Sources — schema.org, GS1 Web Vocabulary, EPCIS, CBV — are
+  configured in `src/config/externalVocabularies.ts` (Turtle files from
+  the vocabularies' official GitHub repositories, which allow CORS); see
+  the comment there before pointing one at another host, since that host
+  must then be added to the CSP. Loader: `src/lib/externalVocab.ts`,
+  tested in `src/lib/__tests__/externalVocab.test.ts`.
 - **Controls** — search/highlight, layouts (force-directed, hierarchy,
   concentric, circle), *Properties as arrows* (VOWL-style labelled
   domain→range edges), *Code values* (SKOS concepts / individuals, off by
-  default — can be hundreds), *External terms*, *See-also links*
-  (`rdfs:seeAlso`, `sai:usedWithLinkType`), zoom/fit, PNG export, full
-  screen, hover-highlighting of neighbours with a tooltip.
+  default — can be hundreds), *Deprecated terms*, *External terms*,
+  *See-also links* (`rdfs:seeAlso`, `sai:usedWithLinkType`), zoom/fit, PNG
+  export, full screen, hover-highlighting of neighbours with a tooltip.
+  Graph updates (loading a term, toggling) keep the existing node
+  positions; ↻ re-runs the layout from scratch.
 
 ---
 
@@ -530,7 +559,8 @@ as `{"@language","@value"}` literals — see section 3.
 ## 6. Security
 
 - Strict `Content-Security-Policy` (script-src 'self', no inline scripts,
-  `connect-src` scoped to `self` + the GitHub Pages definitions host),
+  `connect-src` scoped to `self` + the GitHub Pages definitions host, plus
+  `raw.githubusercontent.com` for the graph viewer's external vocabularies),
   `Strict-Transport-Security`, `X-Content-Type-Options: nosniff`,
   `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`,
   cross-origin isolation headers — see `globalHeaders` in

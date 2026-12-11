@@ -33,6 +33,9 @@ jobs:
           VITE_DEFINITIONS_BASE_URL: ${{ vars.DEFINITIONS_BASE_URL }}
           VITE_MANIFEST_PATH: ${{ vars.MANIFEST_PATH }}
           VITE_RESOLVER_HOST: ${{ vars.RESOLVER_HOST }}
+          
+      - name: Regenerate SPA shell for the API
+        run: node scripts/generate-app-shell.mjs    
 
       - name: Install API dependencies
         run: npm ci

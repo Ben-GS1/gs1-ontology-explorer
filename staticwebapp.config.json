@@ -15,7 +15,6 @@
     { "route": "/voc", "rewrite": "/index.html" },
     { "route": "/voc/search", "rewrite": "/index.html" },
     { "route": "/voc/sector/*", "rewrite": "/index.html" },
-
     { "route": "/voc/*", "rewrite": "/api/resolve" }
   ],
   "navigationFallback": {

@@ -8,6 +8,10 @@ import path from "node:path";
 // publicly unless X-SourceMap header is enabled in staticwebapp.config.json).
 export default defineConfig({
   plugins: [react()],
+  // oxigraph (SHACL-SPARQL engine, see src/validator-core/sparqlConstraints.ts)
+  // loads its .wasm via new URL("web_bg.wasm", import.meta.url); pre-bundling
+  // it in dev would move the JS away from the .wasm and break that URL.
+  optimizeDeps: { exclude: ["oxigraph"] },
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),

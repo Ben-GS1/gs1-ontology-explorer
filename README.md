@@ -396,6 +396,11 @@ application/ld+json"` does). The validator then:
    matched vs. total shapes, list of shapes that matched nothing). If no
    shape matched any node, it shows **"⚠ Nothing was checked"** instead of
    "✓ Data conforms" — SHACL's `conforms` is vacuously true in that case.
+   SHACL-SPARQL constraints (`sh:sparql`) are evaluated too, with a
+   WebAssembly SPARQL engine (Oxigraph) that is only downloaded when a
+   shapes file actually contains one. A SPARQL constraint that can't run
+   (e.g. undeclared prefixes) is listed above the report, never silently
+   passed.
 
 **Also offered in context**: the domain page has a "Validate data against
 this domain" link scoped to whichever domain/version you're already

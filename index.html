@@ -8,7 +8,7 @@
     <!-- Content-Security-Policy is enforced at the edge via staticwebapp.config.json;
          this meta tag is a defence-in-depth fallback for direct file previews. -->
     <meta http-equiv="Content-Security-Policy"
-      content="default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' https://gs1-switzerland.github.io https://*.github.io https://raw.githubusercontent.com; base-uri 'none'; frame-ancestors 'none'; object-src 'none'" />
+      content="default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' https://gs1-switzerland.github.io https://*.github.io https://raw.githubusercontent.com; base-uri 'none'; frame-ancestors 'none'; object-src 'none'" />
     <title>GS1 Web Ontology &amp; Vocabulary Explorer</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   </head>

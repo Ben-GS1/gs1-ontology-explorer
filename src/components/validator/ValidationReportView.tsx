@@ -96,13 +96,16 @@ function CoverageSection({ report }: { report: ValidationReport }) {
   const { coverage } = report;
   const unmatched = coverage.shapes.filter((s) => s.focusNodeCount === 0);
   const [showAll, setShowAll] = useState(false);
-  if (coverage.totalShapes === 0) return null;
+  if (coverage.totalShapes === 0 && report.sparqlConstraintCount === 0) return null;
 
   return (
     <div className="border-t border-ink-100 px-4 py-3 text-xs">
       <p className="font-display text-[11px] font-semibold uppercase tracking-wide text-ink-400">
         {t("validator.coverageTitle")}
       </p>
+      {report.sparqlConstraintCount > 0 && (
+        <p className="mt-1.5 text-ink-500">{t("validator.sparqlEvaluated", { count: report.sparqlConstraintCount })}</p>
+      )}
       {report.inferredTypeCount > 0 && (
         <p className="mt-1.5 text-ink-500">{t("validator.inferredTypes", { count: report.inferredTypeCount })}</p>
       )}

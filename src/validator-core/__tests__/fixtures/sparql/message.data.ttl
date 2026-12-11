@@ -1,0 +1,3 @@
+@prefix ex: <http://example.org/> .
+ex:t1 a ex:Thing ; ex:code "NOPE" .
+ex:t2 a ex:Thing ; ex:code "OK" .

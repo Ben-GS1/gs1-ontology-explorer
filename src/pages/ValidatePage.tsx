@@ -27,6 +27,7 @@ import { DataInput, type LoadedInput } from "@/components/validator/DataInput";
 import { ValidationReportView } from "@/components/validator/ValidationReportView";
 import { LoadingBlock, ErrorBlock } from "@/components/StateBlocks";
 import { loadDomainTerms } from "@/lib/registryClient";
+import { useContentLanguages } from "@/hooks/useContentLanguage";
 import type { Artifact, DomainEntry } from "@/types/registry";
 
 /**
@@ -71,6 +72,9 @@ export function ValidatePage() {
   const { t } = useTranslation(["common", "errors"]);
   const [searchParams] = useSearchParams();
   const manifest = useManifest();
+  // Shapes often state each sh:message in several languages; the report
+  // shows the one matching the content language (?lng= / browser), else English.
+  const contentLanguages = useContentLanguages();
 
   const [dataQuads, setDataQuads] = useState<Quad[] | null>(null);
   const [dataFormat, setDataFormat] = useState<RdfInputFormat | null>(null);
@@ -297,7 +301,7 @@ export function ValidatePage() {
       // epcis:SensorMetadata, gs1:Place, … match nothing and the run
       // "conforms" vacuously. See src/validator-core/entailment.ts.
       const schema = mergeSchemas(EPCIS_CORE_SCHEMA, ...domainStateList.map((s) => s.schema));
-      const result = await validate(shapeQuads, dataQuads, { schema });
+      const result = await validate(shapeQuads, dataQuads, { schema, languages: contentLanguages });
       setReport(result);
     } catch (err) {
       setValidationError(err instanceof Error ? err.message : String(err));
@@ -438,17 +442,35 @@ export function ValidatePage() {
                         <p className="mb-1.5 text-xs text-ink-400">
                           {t("validator.shaclFilesFound", { count: s.shaclFiles.length })}
                         </p>
-                        <ul className="space-y-1">
-                          {s.shaclFiles.map((f, i) => (
-                            <li key={i} className="flex items-center gap-2 text-sm text-ink-700">
-                              <input
-                                type="checkbox"
-                                checked={f.selected}
-                                onChange={(e) => toggleShaclFile(slug, i, e.target.checked)}
-                              />
-                              {f.artifact.label}
-                            </li>
-                          ))}
+                        <ul className="space-y-1.5">
+                          {s.shaclFiles.map((f, i) => {
+                            // The file that is actually fetched and validated
+                            // (artifact.source); the canonical public url is
+                            // shown on hover when it differs.
+                            const path = f.artifact.source || f.artifact.url;
+                            return (
+                              <li key={i} className="flex items-start gap-2 text-sm text-ink-700">
+                                <input
+                                  id={`shacl-${slug}-${i}`}
+                                  type="checkbox"
+                                  className="mt-1"
+                                  checked={f.selected}
+                                  onChange={(e) => toggleShaclFile(slug, i, e.target.checked)}
+                                />
+                                <label htmlFor={`shacl-${slug}-${i}`} className="min-w-0">
+                                  <span className="block">{f.artifact.label}</span>
+                                  {path && (
+                                    <span
+                                      className="term-id block break-all text-xs text-ink-400"
+                                      title={f.artifact.url && f.artifact.url !== path ? f.artifact.url : undefined}
+                                    >
+                                      {path}
+                                    </span>
+                                  )}
+                                </label>
+                              </li>
+                            );
+                          })}
                         </ul>
                       </div>
                     )}

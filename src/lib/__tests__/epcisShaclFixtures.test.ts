@@ -153,13 +153,25 @@ describe("SHACL-SPARQL constraints don't crash the run (bug #2)", () => {
     await expect(validate(shapeQuads, dataQuads)).resolves.toBeDefined();
   });
 
-  it("reports an engineWarning naming the skipped SPARQL shape, instead of silently dropping it", async () => {
+  it("with SPARQL switched off: reports an engineWarning naming the skipped SPARQL shape, instead of silently dropping it", async () => {
     const dataQuads = await loadFixtureData();
     const shapeQuads = await loadFixtureShapes();
-    const report = await validate(shapeQuads, dataQuads);
+    const report = await validate(shapeQuads, dataQuads, { sparql: false });
     expect(report.engineWarnings.length).toBeGreaterThan(0);
     expect(report.engineWarnings.some((w) => w.includes("MasterDataLinkShape"))).toBe(true);
     expect(report.engineWarnings.some((w) => w.includes("sh:sparql"))).toBe(true);
+  });
+
+  it("with SPARQL on (default): MasterDataLinkShape is evaluated, and its undeclared epcis: prefix is reported, not silently passed", async () => {
+    // finding: the published query uses "epcis:" but the constraint has no
+    // sh:prefixes, so it is not a runnable SPARQL query (SHACL §5.2.1) —
+    // the shapes file needs sh:prefixes; a validator can't guess them.
+    const dataQuads = await loadFixtureData();
+    const shapeQuads = await loadFixtureShapes();
+    const report = await validate(shapeQuads, dataQuads);
+    const warning = report.engineWarnings.find((w) => w.includes("MasterDataLinkShape"));
+    expect(warning).toMatch(/could not be evaluated/);
+    expect(warning).toMatch(/epcis/);
   });
 
   it("still runs every other (non-SPARQL) shape despite the SPARQL one being present", async () => {

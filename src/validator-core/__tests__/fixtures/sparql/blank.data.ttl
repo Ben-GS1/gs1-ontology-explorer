@@ -1,0 +1,2 @@
+@prefix ex: <http://example.org/> .
+ex:doc ex:list [ ex:id "1" ] , [ ex:note "no id" ] , ex:namedEntry .

@@ -1,0 +1,10 @@
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+ex:prefixes a owl:Ontology ; sh:declare [ sh:prefix "ex" ; sh:namespace "http://example.org/"^^xsd:anyURI ] .
+ex:OrderShape a sh:NodeShape ; sh:targetClass ex:Order ;
+  sh:property [ sh:path [ sh:alternativePath ( ex:a ex:b ) ] ;
+    sh:sparql [ a sh:SPARQLConstraint ; sh:prefixes ex:prefixes ;
+      sh:message "Value {?value} on {$this} is above 10" ;
+      sh:select """SELECT $this ?value WHERE { $this $PATH ?value . FILTER ( ?value > 10 ) }""" ] ] .

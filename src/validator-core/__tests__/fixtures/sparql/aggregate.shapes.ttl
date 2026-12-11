@@ -1,0 +1,10 @@
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+ex:prefixes a owl:Ontology ; sh:declare [ sh:prefix "ex" ; sh:namespace "http://example.org/"^^xsd:anyURI ] .
+ex:EventShape a sh:NodeShape ; sh:targetSubjectsOf ex:ilmd ; sh:severity sh:Warning ;
+  sh:sparql [ a sh:SPARQLConstraint ; sh:prefixes ex:prefixes ;
+    sh:message "ILMD with {?n} identifiers" ;
+    sh:select """SELECT $this (COUNT(DISTINCT ?id) AS ?n) WHERE { $this ex:ilmd ?i . $this ex:epc ?id . }
+                 GROUP BY $this HAVING ( COUNT(DISTINCT ?id) > 1 )""" ] .

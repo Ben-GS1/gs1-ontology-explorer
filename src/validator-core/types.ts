@@ -4,7 +4,7 @@
  * IMPORTANT: nothing in this folder imports from anywhere else in the
  * gs1-ontology-explorer app (no "@/config", "@/lib/registryClient", no
  * React). It only depends on published npm packages (n3, jsonld,
- * rdf-validate-shacl). That's deliberate: this folder is designed to be
+ * rdf-validate-shacl, oxigraph). That's deliberate: this folder is designed to be
  * copied verbatim into a different project and keep working — see
  * README.md in this folder for the extraction recipe. The app-specific
  * glue (resolving which shapes to use from the GS1 manifest, React UI)
@@ -54,6 +54,8 @@ export interface ValidationReport {
   coverage: ShapeCoverage;
   /** rdf:type facts added before validation via RDFS range typing — see entailment.ts. 0 when no schema was supplied. */
   inferredTypeCount: number;
+  /** SHACL-SPARQL constraints (sh:sparql) that were actually evaluated — see sparqlConstraints.ts. */
+  sparqlConstraintCount: number;
 }
 
 export interface ShapeCoverageEntry {

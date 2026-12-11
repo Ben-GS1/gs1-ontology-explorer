@@ -1,0 +1,3 @@
+@prefix ex: <http://example.org/> .
+ex:e1 ex:ilmd [ ex:x 1 ] ; ex:epc ex:p1 , ex:p2 .
+ex:e2 ex:ilmd [ ex:x 1 ] ; ex:epc ex:p1 .

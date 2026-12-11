@@ -1,0 +1,11 @@
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+ex:prefixes a owl:Ontology ; sh:declare [ sh:prefix "ex" ; sh:namespace "http://example.org/"^^xsd:anyURI ] .
+ex:ThingShape a sh:NodeShape ; sh:targetClass ex:Thing ;
+  sh:sparql [ a sh:SPARQLConstraint ; sh:prefixes ex:prefixes ;
+    sh:message "static message" ;
+    sh:select """SELECT $this ?message WHERE { $this ex:code ?c . BIND ( CONCAT("bad code ", STR(?c)) AS ?message ) FILTER ( ?c != "OK" ) }""" ] ;
+  sh:sparql [ a sh:SPARQLConstraint ; sh:deactivated true ; sh:prefixes ex:prefixes ;
+    sh:select """SELECT $this WHERE { }""" ] .

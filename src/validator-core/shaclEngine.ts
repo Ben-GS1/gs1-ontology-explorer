@@ -4,6 +4,8 @@ import rdfDataset from "@rdfjs/dataset";
 import type { Severity, ValidationReport, ValidationResultItem } from "./types";
 import { computeShapeCoverage } from "./coverage";
 import { applyRdfsTyping, type RdfsSchema } from "./entailment";
+import { pickMessage } from "./messages";
+import { evaluateSparqlConstraints, hasSparqlConstraints } from "./sparqlConstraints";
 
 // rdf-validate-shacl has official types but they require a real rdfjs
 // DatasetCore (not a bare array) for both the constructor and .validate().
@@ -12,7 +14,7 @@ interface ShaclValidatorLike {
   validate: (dataset: unknown) => Promise<{
     conforms: boolean;
     results: Array<{
-      message: Array<{ value: string }>;
+      message: Array<{ value: string; language?: string }>;
       severity?: { value: string };
       focusNode?: { value: string };
       path?: { value: string };
@@ -34,25 +36,24 @@ const SH = "http://www.w3.org/ns/shacl#";
 const SH_SPARQL = SH + "sparql";
 
 /**
- * rdf-validate-shacl (the engine this module wraps) documents that it does
- * not support SHACL-SPARQL constraints (sh:sparql) at all — evaluating an
- * arbitrary SPARQL SELECT against the data graph needs a real SPARQL
- * engine, which is out of scope here. Left as-is, a shapes graph
- * containing even one sh:sparql constraint makes the *entire* validate()
- * call throw ("Cannot find validator for constraint component
- * ...SPARQLConstraintComponent"), aborting every other shape's results
- * too — a single advanced shape silently takes down the whole run, which
- * from a user's perspective just looks like "the validator doesn't work".
+ * rdf-validate-shacl (the Core engine this module wraps) does not support
+ * SHACL-SPARQL constraints (sh:sparql): a shapes graph containing even one
+ * makes the *entire* engine call throw ("Cannot find validator for
+ * constraint component ...SPARQLConstraintComponent"), aborting every
+ * other shape's results too.
  *
- * This strips every sh:sparql constraint (and, if the shape node that
- * carried it has no *other* constraints left afterwards, drops the shape
- * from having a target at all — an empty NodeShape with a target isn't
- * meaningful either way) before handing the graph to the engine, and
- * returns a human-readable warning per shape so the caller can tell the
- * user "this part of your shapes file was not checked" rather than
- * silently validating less than it looks like.
+ * So every sh:sparql constraint (and the blank-node structure holding its
+ * query/messages) is removed from the graph handed to the Core engine.
+ * Those constraints are evaluated separately by sparqlConstraints.ts —
+ * unless SPARQL is switched off (options.sparql === false), in which case
+ * a warning per skipped constraint tells the user "this part of your
+ * shapes file was not checked" rather than silently validating less than
+ * it looks like.
  */
-function stripUnsupportedConstraints(shapeQuads: Quad[]): { quads: Quad[]; warnings: string[] } {
+function stripUnsupportedConstraints(
+  shapeQuads: Quad[],
+  warnSkipped: boolean
+): { quads: Quad[]; warnings: string[] } {
   const sparqlTriples = shapeQuads.filter((q) => q.predicate.value === SH_SPARQL);
   if (sparqlTriples.length === 0) return { quads: shapeQuads, warnings: [] };
 
@@ -77,10 +78,11 @@ function stripUnsupportedConstraints(shapeQuads: Quad[]): { quads: Quad[]; warni
         }
       }
     }
-    warnings.push(
-      `Shape "${triple.subject.value}" uses a SHACL-SPARQL constraint (sh:sparql), which this validator ` +
-        `does not support (SPARQL-based constraints need a full SPARQL engine). This part of the shape was skipped.`
-    );
+    if (warnSkipped)
+      warnings.push(
+        `Shape "${triple.subject.value}" uses a SHACL-SPARQL constraint (sh:sparql); SPARQL evaluation is ` +
+          `switched off, so this part of the shape was skipped.`
+      );
   }
 
   const quads = shapeQuads.filter((q) => !toRemove.has(q));
@@ -95,6 +97,18 @@ export interface ValidateOptions {
    * EPCIS_CORE_SCHEMA (merged with the domains' own schemas) for EPCIS data.
    */
   schema?: RdfsSchema;
+  /**
+   * Evaluate SHACL-SPARQL constraints (sh:sparql) with the WebAssembly
+   * SPARQL engine — see sparqlConstraints.ts. Default true. When false
+   * they are skipped with an engine warning, as before.
+   */
+  sparql?: boolean;
+  /**
+   * Preferred languages for result messages, most preferred first. Shapes
+   * often state each sh:message in several languages; one is picked (see
+   * messages.ts). Default: English, else untagged, else the first one.
+   */
+  languages?: string[];
 }
 
 /**
@@ -111,7 +125,11 @@ export async function validate(
   dataQuads: Quad[],
   options: ValidateOptions = {}
 ): Promise<ValidationReport> {
-  const { quads: usableShapeQuads, warnings: engineWarnings } = stripUnsupportedConstraints(shapeQuads);
+  const sparqlEnabled = options.sparql !== false;
+  const { quads: usableShapeQuads, warnings: engineWarnings } = stripUnsupportedConstraints(
+    shapeQuads,
+    !sparqlEnabled
+  );
 
   let inferredTypeCount = 0;
   if (options.schema) {
@@ -148,7 +166,7 @@ export async function validate(
   }
 
   const results: ValidationResultItem[] = report.results.map((r) => ({
-    message: r.message.map((m) => m.value).join(" "),
+    message: pickMessage(r.message, options.languages) ?? "",
     severity: severityFromIri(r.severity?.value),
     focusNode: r.focusNode?.value ?? "",
     path: r.path?.value,
@@ -156,6 +174,17 @@ export async function validate(
     sourceConstraintComponent: r.sourceConstraintComponent?.value,
     value: r.value?.value,
   }));
+
+  // SHACL-SPARQL constraints, evaluated against the same (entailed) data
+  // graph. A constraint that can't run becomes an engine warning, never a
+  // silent pass.
+  let sparqlConstraintCount = 0;
+  if (sparqlEnabled && hasSparqlConstraints(shapeQuads)) {
+    const sparql = await evaluateSparqlConstraints(shapeQuads, dataQuads, { languages: options.languages });
+    results.push(...sparql.results);
+    engineWarnings.push(...sparql.warnings);
+    sparqlConstraintCount = sparql.constraintCount;
+  }
 
   const counts = { violations: 0, warnings: 0, infos: 0 };
   for (const r of results) {
@@ -166,5 +195,14 @@ export async function validate(
 
   const coverage = computeShapeCoverage(usableShapeQuads, dataQuads);
 
-  return { conforms: report.conforms, results, counts, engineWarnings, coverage, inferredTypeCount };
+  return {
+    // SHACL: a graph conforms iff the report has no results (any severity).
+    conforms: report.conforms && results.length === report.results.length,
+    results,
+    counts,
+    engineWarnings,
+    coverage,
+    inferredTypeCount,
+    sparqlConstraintCount,
+  };
 }

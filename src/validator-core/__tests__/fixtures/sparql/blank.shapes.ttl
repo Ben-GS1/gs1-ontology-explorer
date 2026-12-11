@@ -1,0 +1,9 @@
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+ex:prefixes a owl:Ontology ; sh:declare [ sh:prefix "ex" ; sh:namespace "http://example.org/"^^xsd:anyURI ] .
+ex:EntryShape a sh:NodeShape ; sh:targetObjectsOf ex:list ;
+  sh:sparql [ a sh:SPARQLConstraint ; sh:prefixes ex:prefixes ;
+    sh:message "Entry needs an ex:id"@en , "Eintrag braucht ex:id"@de ;
+    sh:select """SELECT $this WHERE { FILTER ( isBlank($this) ) FILTER NOT EXISTS { $this ex:id ?id } }""" ] .

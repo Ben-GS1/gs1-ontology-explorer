@@ -6,3 +6,16 @@ export * from "./detectDomain";
 export * from "./entailment";
 export * from "./coverage";
 export * from "./epcisSchema";
+export * from "./messages";
+export {
+  evaluateSparqlConstraints,
+  extractSparqlConstraints,
+  hasSparqlConstraints,
+  injectPrebinding,
+  findWhereBrace,
+  loadOxigraph,
+  SPARQL_CONSTRAINT_COMPONENT,
+  type SparqlConstraintDef,
+  type SparqlEvaluation,
+  type SparqlEvaluationOptions,
+} from "./sparqlConstraints";

@@ -8,7 +8,7 @@ JSON-serializable report.
 ## Zero dependency on the rest of this app
 
 Every file in this folder only imports from npm packages (`n3`, `jsonld`,
-`rdf-validate-shacl`) — never from `@/config`, `@/lib`, `@/hooks`, or
+`rdf-validate-shacl`, `oxigraph`) — never from `@/config`, `@/lib`, `@/hooks`, or
 React. That's enforced by convention, not tooling, so keep it that way if
 you extend this folder.
 
@@ -17,7 +17,7 @@ you extend this folder.
 ```bash
 mkdir my-shacl-validator && cd my-shacl-validator
 npm init -y
-npm install n3 jsonld rdf-validate-shacl
+npm install n3 jsonld rdf-validate-shacl oxigraph
 mkdir src
 cp -r <this-folder>/*.ts src/
 ```
@@ -51,8 +51,30 @@ every document "conforms". `entailment.ts` adds the missing
 individual facts before validation; `coverage.ts` reports what was
 actually checked.
 
+### SHACL-SPARQL (`sh:sparql`)
+
+`rdf-validate-shacl` covers SHACL Core only. SPARQL-based constraints
+(`sh:sparql` / `sh:SPARQLConstraint` with `sh:select`, SHACL §5) are run by
+`sparqlConstraints.ts` on [Oxigraph](https://github.com/oxigraph/oxigraph)
+(full SPARQL 1.1, WebAssembly), loaded lazily and only when the shapes
+graph contains `sh:sparql`. Supported: `sh:prefixes`/`sh:declare`,
+pre-bound `$this` (also blank nodes), `$currentShape`, `$shapesGraph`,
+`$PATH` for property shapes (incl. property shapes reached via
+`sh:property`), `?value` / `?path` / `?message` / `?failure`, `{?var}`
+message templates, `sh:deactivated`, severity from the constraint or the
+shape. Not supported: SPARQL-based *constraint components*
+(`sh:ConstraintComponent` + `sh:validator`/`sh:ask`) and SPARQL-based
+targets. A query that can't run (syntax error, undeclared prefix) becomes
+an `engineWarnings` entry — never a silent pass. `validate(..., { sparql:
+false })` restores the old skip-with-warning behaviour.
+
+Browser deployments need the CSP to allow WebAssembly
+(`script-src 'self' 'wasm-unsafe-eval'`) and should serve `.wasm` as
+`application/wasm`; with Vite, exclude `oxigraph` from `optimizeDeps`.
+
 No build step, no React, no bundler-specific configuration required
-beyond whatever your project already uses for TypeScript + npm packages.
+beyond whatever your project already uses for TypeScript + npm packages
+(plus the WebAssembly notes above).
 
 ## What's here
 
@@ -60,7 +82,9 @@ beyond whatever your project already uses for TypeScript + npm packages.
 |---|---|
 | `types.ts` | Shared types — `ValidationReport`, `ValidationResultItem`, etc. |
 | `rdf.ts` | `parseJsonLd`, `parseTurtle`, `parseRdfText` (format-sniffing wrapper). `parseJsonLd`/`parseRdfText` accept an optional `documentLoader` to control how remote `@context` URLs get resolved — the host app can inject its own resolution strategy (e.g. a known url→file map) without this module needing to know anything about it; omit it to use jsonld.js's normal fetch-based default. |
-| `shaclEngine.ts` | `validate(shapeQuads, dataQuads, { schema? })` — wraps `rdf-validate-shacl`, returns a plain report including `coverage` and `inferredTypeCount` |
+| `shaclEngine.ts` | `validate(shapeQuads, dataQuads, { schema?, sparql?, languages? })` — wraps `rdf-validate-shacl` (Core) + `sparqlConstraints.ts` (SPARQL), returns a plain report including `coverage`, `inferredTypeCount` and `sparqlConstraintCount` |
+| `sparqlConstraints.ts` | `evaluateSparqlConstraints(shapeQuads, dataQuads, { languages? })` — SHACL-SPARQL on Oxigraph (see above); called by `validate()` |
+| `messages.ts` | `pickMessage(messages, languages)` — one message per result in the preferred language (`validate(..., { languages })`) |
 | `coverage.ts` | `computeShapeCoverage(shapeQuads, dataQuads)` — focus-node count per shape (mirrors the engine's target logic); distinguishes "conforms" from "nothing checked" |
 | `entailment.ts` | `RdfsSchema`, `applyRdfsTyping`, `mergeSchemas` — minimal RDFS typing (subClassOf, range, declared individuals) so SHACL targets and `sh:class` can match |
 | `epcisSchema.ts` | `EPCIS_CORE_SCHEMA` — generated from the official EPCIS 2.0 ontology by `scripts/generate-epcis-schema.mjs` |

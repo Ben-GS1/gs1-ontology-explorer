@@ -122,6 +122,8 @@
   "validator.coverageNodes_one": "{{count}} node",
   "validator.coverageNodes_other": "{{count}} nodes",
   "validator.inferredTypes": "{{count}} rdf:type fact(s) were derived from the EPCIS and domain vocabularies (rdfs:range / rdfs:subClassOf) so shapes can target nested EPCIS structures such as sensorMetadata or readPoint.",
+  "validator.importedShapes_one": "Also applied, via owl:imports: {{url}} ({{count}} triple).",
+  "validator.importedShapes_other": "Also applied, via owl:imports: {{url}} ({{count}} triples).",
   "validator.sparqlEvaluated_one": "{{count}} SHACL-SPARQL constraint (sh:sparql) was evaluated with the built-in SPARQL engine.",
   "validator.sparqlEvaluated_other": "{{count}} SHACL-SPARQL constraints (sh:sparql) were evaluated with the built-in SPARQL engine.",
   "validator.violations": "violations",

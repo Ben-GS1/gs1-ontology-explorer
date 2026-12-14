@@ -11,7 +11,7 @@ import {
 } from "@/validator-core";
 import { DataFactory } from "n3";
 import type { Quad } from "n3";
-import { loadDomainTerms, versionTagOf } from "./registryClient";
+import { loadDomainTerms, resolveVersionTag, versionTagOf } from "./registryClient";
 import type { Artifact, DomainEntry, RegistryManifest, VocabTerm } from "@/types/registry";
 
 const RDFS_SUBCLASSOF = "http://www.w3.org/2000/01/rdf-schema#subClassOf";
@@ -217,10 +217,14 @@ export async function loadShaclArtifactQuads(artifact: Artifact, documentLoader?
   return quads;
 }
 
-/** Finds the SHACL artifacts published for a domain at a given (status, versionTag) — every matching file, not just one. */
+/**
+ * Finds the SHACL artifacts published for a domain at a given (status, versionTag) — every matching file, not just one.
+ * For "deprecated" without a versionTag, the most recent deprecated version is used (see resolveVersionTag()).
+ */
 export function findShaclArtifacts(domain: DomainEntry, status: Artifact["status"], versionTag?: string): Artifact[] {
+  const tag = resolveVersionTag(domain, status, versionTag);
   return domain.artifacts.filter(
-    (a) => a.kind === "shacl" && a.status === status && (status !== "deprecated" || versionTagOf(a) === versionTag)
+    (a) => a.kind === "shacl" && a.status === status && (status !== "deprecated" || versionTagOf(a) === tag)
   );
 }
 

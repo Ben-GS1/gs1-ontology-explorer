@@ -26,7 +26,7 @@ import {
 import { DataInput, type LoadedInput } from "@/components/validator/DataInput";
 import { ValidationReportView } from "@/components/validator/ValidationReportView";
 import { LoadingBlock, ErrorBlock } from "@/components/StateBlocks";
-import { loadDomainTerms } from "@/lib/registryClient";
+import { deprecatedVersionTags, loadDomainTerms, resolveVersionTag } from "@/lib/registryClient";
 import { useContentLanguages } from "@/hooks/useContentLanguage";
 import type { Artifact, DomainEntry } from "@/types/registry";
 
@@ -153,6 +153,11 @@ export function ValidatePage() {
     versionTag: string | undefined,
     detectedVia?: DomainMatch["via"]
   ) {
+    // Switching to "Deprecated" (status dropdown, or ?status=deprecated
+    // without &v=) arrives without a tag; pin it to the most recent
+    // deprecated version so the version picker, the SHACL lookup and the
+    // vocabulary lookup all agree on the same snapshot.
+    versionTag = resolveVersionTag(domain, status, versionTag);
     setDomainStates((prev) => ({
       ...prev,
       [domain.slug]: {
@@ -367,14 +372,7 @@ export function ValidatePage() {
                 const domain = domainBySlug(slug);
                 const s = domainStates[slug];
                 if (!domain || !s) return null;
-                const availableVersionTags = Array.from(
-                  new Set(
-                    domain.artifacts
-                      .filter((a) => a.status === "deprecated")
-                      .map((a) => a.url.match(/\/versions\/([^/]+)\//)?.[1])
-                      .filter((tag): tag is string => Boolean(tag))
-                  )
-                );
+                const availableVersionTags = deprecatedVersionTags(domain);
 
                 return (
                   <div key={slug} className="rounded border border-ink-100 bg-white p-4">
@@ -408,9 +406,10 @@ export function ValidatePage() {
                           <option value="deprecated">{t("status.deprecated")}</option>
                         )}
                       </select>
-                      {s.status === "deprecated" && availableVersionTags.length > 1 && (
+                      {/* Shown even for a single deprecated version, so it's visible which snapshot is validated against. */}
+                      {s.status === "deprecated" && availableVersionTags.length > 0 && (
                         <select
-                          value={s.versionTag ?? availableVersionTags[0]}
+                          value={s.versionTag ?? ""}
                           onChange={(e) => void loadShapesFor(domain, "deprecated", e.target.value, s.detectedVia)}
                           className="rounded border border-ink-200 bg-white px-2 py-1.5 text-xs text-ink-700"
                         >

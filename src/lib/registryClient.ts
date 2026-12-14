@@ -159,6 +159,26 @@ export function deprecatedVersionTags(domain: DomainEntry): string[] {
   return Array.from(tags);
 }
 
+/**
+ * The version tag a (status, versionTag) request actually refers to.
+ * Only "deprecated" has tags; for it, a missing tag means the most recent
+ * deprecated version (deprecatedVersionTags()[0]) instead of matching
+ * nothing — artifacts are filtered with versionTagOf(a) === versionTag,
+ * and no deprecated artifact has an undefined tag. Callers that switch a
+ * domain to "Deprecated" without picking a version yet (the validator's
+ * status dropdown, a ?status=deprecated link without &v=) rely on this.
+ * Returns undefined for "current"/"staging", or when the domain has no
+ * deprecated versions at all.
+ */
+export function resolveVersionTag(
+  domain: DomainEntry,
+  status: Artifact["status"],
+  versionTag?: string
+): string | undefined {
+  if (status !== "deprecated") return undefined;
+  return versionTag ?? deprecatedVersionTags(domain)[0];
+}
+
 export interface VersionOption {
   status: Artifact["status"];
   /** Only set when status === "deprecated". */
@@ -184,6 +204,7 @@ export async function loadDomainTerms(
   status: Artifact["status"] = "current",
   versionTag?: string
 ): Promise<VocabTerm[]> {
+  const tag = resolveVersionTag(domain, status, versionTag);
   const jsonldArtifacts = domain.artifacts.filter(
     (a) =>
       a.status === status &&
@@ -192,7 +213,7 @@ export async function loadDomainTerms(
       // When browsing a specific deprecated snapshot, only that snapshot's
       // files — otherwise every historical version's vocabulary would be
       // parsed and merged together, which reads as duplicated/conflicting terms.
-      (status !== "deprecated" || versionTagOf(a) === versionTag)
+      (status !== "deprecated" || versionTagOf(a) === tag)
   );
 
   const results = await Promise.allSettled(

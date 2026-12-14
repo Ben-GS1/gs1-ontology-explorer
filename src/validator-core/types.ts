@@ -24,20 +24,6 @@ export type Severity = "Violation" | "Warning" | "Info";
 
 export interface ValidationResultItem {
   message: string;
-  /**
-   * Where `message` comes from:
-   *  - "shape": the reporting shape's own sh:message (or, for SHACL-SPARQL,
-   *    the constraint's) — what the shape author wrote;
-   *  - "parentShape": the reporting property shape has none, so the
-   *    sh:message of the node shape holding it (sh:property) is used;
-   *  - "engine": no sh:message anywhere — the validation engine's generic
-   *    text ("Less than 1 values", …).
-   */
-  messageSource?: "shape" | "parentShape" | "engine";
-  /** The engine's generic text, kept when `message` was replaced by a parent shape's sh:message. */
-  engineMessage?: string;
-  /** Turtle source of the shape that reported this result (see shapeSource.ts). */
-  shapeSource?: string;
   severity: Severity;
   focusNode: string;
   path?: string;

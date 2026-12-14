@@ -27,18 +27,7 @@ function ResultRow({ result }: { result: ValidationResultItem }) {
       >
         <span className={clsx("status-dot mt-1.5 shrink-0", severityTone(result.severity), "bg-current")} aria-hidden />
         <span className="min-w-0 flex-1">
-          <span
-            className={clsx(
-              "block text-sm",
-              result.messageSource === "engine" ? "italic text-ink-500" : "text-ink-800"
-            )}
-            title={result.messageSource === "engine" ? t("validator.engineMessageHint") : undefined}
-          >
-            {result.message || t("validator.noMessage")}
-            {result.messageSource === "parentShape" && (
-              <span className="ml-1.5 text-[11px] not-italic text-ink-400">{t("validator.messageFromParentShape")}</span>
-            )}
-          </span>
+          <span className="block text-sm text-ink-800">{result.message || t("validator.noMessage")}</span>
           <span className="term-id mt-0.5 block truncate text-xs text-ink-400">
             {localName(result.path)} · {t("validator.onNode")} {localName(result.focusNode)}
           </span>
@@ -69,22 +58,6 @@ function ResultRow({ result }: { result: ValidationResultItem }) {
             <div className="sm:col-span-2">
               <dt className="text-ink-400">{t("validator.offendingValue")}</dt>
               <dd className="term-id break-all text-ink-700">{result.value}</dd>
-            </div>
-          )}
-          {result.engineMessage && (
-            <div className="sm:col-span-2">
-              <dt className="text-ink-400">{t("validator.engineMessage")}</dt>
-              <dd className="text-ink-700">{result.engineMessage}</dd>
-            </div>
-          )}
-          {result.shapeSource && (
-            <div className="sm:col-span-2">
-              <dt className="text-ink-400">{t("validator.shapeSource")}</dt>
-              <dd>
-                <pre className="term-id mt-1 max-h-80 overflow-auto rounded border border-ink-100 bg-white p-3 text-[11px] leading-relaxed text-ink-700">
-                  {result.shapeSource}
-                </pre>
-              </dd>
             </div>
           )}
         </dl>

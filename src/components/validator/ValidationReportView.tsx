@@ -106,6 +106,11 @@ function CoverageSection({ report }: { report: ValidationReport }) {
       {report.sparqlConstraintCount > 0 && (
         <p className="mt-1.5 text-ink-500">{t("validator.sparqlEvaluated", { count: report.sparqlConstraintCount })}</p>
       )}
+      {report.importedGraphs?.map((g) => (
+        <p key={g.url} className="mt-1.5 break-all text-ink-500">
+          {t("validator.importedShapes", { url: g.url, count: g.tripleCount })}
+        </p>
+      ))}
       {report.inferredTypeCount > 0 && (
         <p className="mt-1.5 text-ink-500">{t("validator.inferredTypes", { count: report.inferredTypeCount })}</p>
       )}

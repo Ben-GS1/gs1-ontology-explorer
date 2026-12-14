@@ -209,6 +209,29 @@ export async function fetchRdfWithContentNegotiation(
   );
 }
 
+/**
+ * Loader for owl:imports in shapes graphs (validate(..., { importGraph })),
+ * e.g. rail-shacl.ttl importing https://ref.gs1.org/standards/epcis/epcis-shacl.ttl.
+ * A URL the manifest publishes is read from its `source` (like
+ * buildManifestDocumentLoader); anything else is fetched with RDF content
+ * negotiation and this app's CORS-relay proxy as fallback. Parsed as a
+ * shapes document, Turtle or JSON-LD by content type / content sniffing.
+ */
+export function buildImportGraphLoader(
+  manifest: RegistryManifest | undefined,
+  documentLoader?: JsonLdDocumentLoader
+): (url: string) => Promise<Quad[]> {
+  const urlToSource = new Map<string, string>();
+  for (const domain of manifest?.domains ?? []) {
+    for (const artifact of domain.artifacts) urlToSource.set(artifact.url, artifact.source);
+  }
+  return async (url: string) => {
+    const { text, contentType } = await fetchRdfWithContentNegotiation(urlToSource.get(url) ?? url);
+    const { quads } = await parseRdfText(text, undefined, contentType ?? undefined, documentLoader, "shapes");
+    return quads;
+  };
+}
+
 /** Fetches and parses one SHACL artifact into quads — the primitive the per-file selection UI in ValidatePage builds on. */
 export async function loadShaclArtifactQuads(artifact: Artifact, documentLoader?: JsonLdDocumentLoader): Promise<Quad[]> {
   const { text, contentType } = await fetchRdfWithContentNegotiation(artifact.source);

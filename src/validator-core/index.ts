@@ -7,6 +7,7 @@ export * from "./entailment";
 export * from "./coverage";
 export * from "./epcisSchema";
 export * from "./messages";
+export * from "./owlImports";
 export {
   evaluateSparqlConstraints,
   extractSparqlConstraints,

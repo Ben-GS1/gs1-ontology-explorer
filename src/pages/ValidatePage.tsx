@@ -6,6 +6,7 @@ import type { Quad } from "n3";
 import { useManifest } from "@/hooks/useRegistry";
 import {
   buildDomainSchema,
+  buildImportGraphLoader,
   buildManifestDocumentLoader,
   detectDomainsForData,
   findShaclArtifacts,
@@ -306,7 +307,12 @@ export function ValidatePage() {
       // epcis:SensorMetadata, gs1:Place, … match nothing and the run
       // "conforms" vacuously. See src/validator-core/entailment.ts.
       const schema = mergeSchemas(EPCIS_CORE_SCHEMA, ...domainStateList.map((s) => s.schema));
-      const result = await validate(shapeQuads, dataQuads, { schema, languages: contentLanguages });
+      const result = await validate(shapeQuads, dataQuads, {
+        schema,
+        languages: contentLanguages,
+        // owl:imports in a shapes file (e.g. rail-shacl.ttl → official EPCIS SHACL)
+        importGraph: buildImportGraphLoader(manifest.data, documentLoader),
+      });
       setReport(result);
     } catch (err) {
       setValidationError(err instanceof Error ? err.message : String(err));

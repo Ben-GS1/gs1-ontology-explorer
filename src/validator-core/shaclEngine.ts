@@ -6,6 +6,7 @@ import { computeShapeCoverage } from "./coverage";
 import { applyRdfsTyping, type RdfsSchema } from "./entailment";
 import { pickMessage } from "./messages";
 import { evaluateSparqlConstraints, hasSparqlConstraints } from "./sparqlConstraints";
+import { resolveOwlImports, type ImportGraphLoader } from "./owlImports";
 
 // rdf-validate-shacl has official types but they require a real rdfjs
 // DatasetCore (not a bare array) for both the constructor and .validate().
@@ -109,6 +110,14 @@ export interface ValidateOptions {
    * messages.ts). Default: English, else untagged, else the first one.
    */
   languages?: string[];
+  /**
+   * Loads graphs referenced by owl:imports in the shapes graph (e.g. a
+   * domain SHACL file building on the official EPCIS SHACL). Imports are
+   * resolved transitively and merged in before validation — see
+   * owlImports.ts. Without a loader, imports are skipped with an engine
+   * warning instead of failing the whole run.
+   */
+  importGraph?: ImportGraphLoader;
 }
 
 /**
@@ -126,10 +135,17 @@ export async function validate(
   options: ValidateOptions = {}
 ): Promise<ValidationReport> {
   const sparqlEnabled = options.sparql !== false;
+
+  // owl:imports first, so the imported shapes take part in everything
+  // below (Core, SPARQL, coverage) exactly like local ones.
+  const imports = await resolveOwlImports(shapeQuads, options.importGraph);
+  shapeQuads = imports.quads;
+
   const { quads: usableShapeQuads, warnings: engineWarnings } = stripUnsupportedConstraints(
     shapeQuads,
     !sparqlEnabled
   );
+  engineWarnings.unshift(...imports.warnings);
 
   let inferredTypeCount = 0;
   if (options.schema) {
@@ -204,5 +220,6 @@ export async function validate(
     coverage,
     inferredTypeCount,
     sparqlConstraintCount,
+    importedGraphs: imports.imported,
   };
 }

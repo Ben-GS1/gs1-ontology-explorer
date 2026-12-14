@@ -56,6 +56,8 @@ export interface ValidationReport {
   inferredTypeCount: number;
   /** SHACL-SPARQL constraints (sh:sparql) that were actually evaluated — see sparqlConstraints.ts. */
   sparqlConstraintCount: number;
+  /** Graphs merged into the shapes graph via owl:imports (transitively) — see owlImports.ts. Failed imports are in engineWarnings. */
+  importedGraphs: Array<{ url: string; tripleCount: number }>;
 }
 
 export interface ShapeCoverageEntry {

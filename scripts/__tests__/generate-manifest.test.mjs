@@ -224,3 +224,42 @@ test("sectorless (shared) domains omit sectorCode entirely", async () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("sitemap.xml: domain pages + current/deprecated artifact URLs, staging left out, XML-escaped", async () => {
+  const root = makeTwoPromotionFixture();
+  try {
+    const { buildSitemapXml } = await loadGenerator(root);
+    const art = (status, url, publishedAt) => ({ url, status, publishedAt, kind: "vocabulary", mediaType: "application/ld+json", label: "x", version: "1", source: "s" });
+    const xml = buildSitemapXml({
+      generatedAt: "2026-12-21T10:00:00.000Z",
+      domains: [
+        {
+          slug: "rail",
+          artifacts: [
+            art("current", "https://ref.gs1.ch/voc/rail/gs1RailVoc.jsonld", "2026-12-10T08:00:00Z"),
+            art("current", "https://ref.gs1.ch/voc/rail/rail-shacl.ttl", "2026-12-14T10:52:24+01:00"),
+            art("staging", "https://ref.gs1.ch/voc/rail/staging/rail-shacl.ttl", "2026-12-21T09:57:38Z"),
+            art("deprecated", "https://ref.gs1.ch/voc/rail/versions/v1.0.0/a&b.jsonld", "2026-01-01T00:00:00Z"),
+          ],
+        },
+        // a domain that only exists in staging gets no domain page
+        { slug: "newdomain", artifacts: [art("staging", "https://ref.gs1.ch/voc/newdomain/staging/x.jsonld", "2026-12-21T00:00:00Z")] },
+      ],
+    });
+
+    assert.match(xml, /^<\?xml version="1\.0" encoding="UTF-8"\?>\n/);
+    assert.match(xml, /<urlset xmlns="http:\/\/www\.sitemaps\.org\/schemas\/sitemap\/0\.9">/);
+    const locs = [...xml.matchAll(/<loc>([^<]*)<\/loc>/g)].map((m) => m[1]);
+    assert.deepEqual(locs, [
+      "https://ref.gs1.ch/voc/rail",
+      "https://ref.gs1.ch/voc/rail/gs1RailVoc.jsonld",
+      "https://ref.gs1.ch/voc/rail/rail-shacl.ttl",
+      "https://ref.gs1.ch/voc/rail/versions/v1.0.0/a&amp;b.jsonld",
+    ]);
+    // domain page lastmod = newest current artifact, normalised to UTC
+    assert.match(xml, /<loc>https:\/\/ref\.gs1\.ch\/voc\/rail<\/loc>\n {4}<lastmod>2026-12-14T09:52:24\.000Z<\/lastmod>/);
+    assert.doesNotMatch(xml, /staging/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

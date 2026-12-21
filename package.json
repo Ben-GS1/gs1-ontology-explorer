@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "lint": "eslint .",
     "test": "vitest run",
-    "test:scripts": "node --test scripts/__tests__/",
+    "test:scripts": "node --test \"scripts/__tests__/*.test.mjs\"",
     "generate:manifest": "node scripts/generate-manifest.mjs"
   },
   "dependencies": {

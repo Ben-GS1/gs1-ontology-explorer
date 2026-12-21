@@ -80,7 +80,14 @@ against its actual, already-published manifest. Every past `versions/<tag>/`
 becomes a `status: "deprecated"` entry with its own permanent, versioned
 URL — this is what makes older versions browsable, per the original brief.
 See [`scripts/PROMOTE_TO_PROD.md`](./scripts/PROMOTE_TO_PROD.md) for the
-exact diff against the real workflow file. Everything below still applies
+exact diff against the real workflow file. The same run also writes
+`registry/sitemap.xml` next to the manifest: the explorer's domain pages
+plus every `current` and `deprecated` artifact URL (`staging` is left
+out), each with a `lastmod`. Those URLs are on `ref.gs1.ch`, so
+[`public/robots.txt`](./public/robots.txt), served at
+`https://ref.gs1.ch/robots.txt`, names the sitemap; that's what lets
+search engines accept a sitemap hosted on GitHub Pages for them.
+Everything below still applies
 if you'd rather hand-maintain the file, or as background for what the
 generator produces.
 

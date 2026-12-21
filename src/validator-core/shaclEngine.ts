@@ -1,4 +1,5 @@
-import type { Quad, Term } from "n3";
+import { DataFactory, type Quad, type Store, type Term } from "n3";
+import { parentShapesOf, shapeStore, shapeTermFor, shapeToTurtle } from "./shapeSource";
 // @rdfjs/dataset ships no TypeScript types; ambient declaration below.
 import rdfDataset from "@rdfjs/dataset";
 import type { Severity, ValidationReport, ValidationResultItem } from "./types";
@@ -24,6 +25,60 @@ interface ShaclValidatorLike {
       value?: { value: string };
     }>;
   }>;
+}
+
+const SH_MESSAGE = DataFactory.namedNode("http://www.w3.org/ns/shacl#message");
+const SPARQL_COMPONENT = "http://www.w3.org/ns/shacl#SPARQLConstraintComponent";
+
+function shMessages(store: Store, shape: Term): Array<{ value: string; language?: string }> {
+  return store
+    .getObjects(shape, SH_MESSAGE, null)
+    .filter((t) => t.termType === "Literal")
+    .map((t) => ({ value: t.value, language: (t as Term & { language?: string }).language || undefined }));
+}
+
+/**
+ * Adds, per result, the reporting shape's Turtle source and where its
+ * message comes from. rdf-validate-shacl already prefers the shape's own
+ * sh:message over its generic text; what it doesn't do is fall back to the
+ * enclosing node shape's sh:message when a property shape has none — done
+ * here, keeping the generic text in `engineMessage`. `shapeQuads` is the
+ * full shapes graph (imports merged, sh:sparql still in), so SPARQL
+ * shapes print completely.
+ */
+function annotateWithShapes(results: ValidationResultItem[], shapeQuads: Quad[], languages?: string[]): void {
+  if (results.length === 0) return;
+  const store = shapeStore(shapeQuads);
+  const sourceCache = new Map<string, string | undefined>();
+  for (const r of results) {
+    const shape = r.sourceShape ? shapeTermFor(store, r.sourceShape) : undefined;
+    if (r.sourceShape && !sourceCache.has(r.sourceShape)) {
+      sourceCache.set(r.sourceShape, shape ? shapeToTurtle(store, shape) : undefined);
+    }
+    r.shapeSource = r.sourceShape ? sourceCache.get(r.sourceShape) : undefined;
+
+    if (r.sourceConstraintComponent === SPARQL_COMPONENT) {
+      // sh:message sits on the sh:sparql constraint node; sparqlConstraints.ts already used it.
+      r.messageSource = r.message ? "shape" : "engine";
+      continue;
+    }
+    if (shape && shMessages(store, shape).length > 0) {
+      r.messageSource = "shape";
+      continue;
+    }
+    const parentMessage = shape
+      ? parentShapesOf(store, shape)
+          .map((p) => pickMessage(shMessages(store, p), languages))
+          .find((m): m is string => Boolean(m))
+      : undefined;
+    if (parentMessage) {
+      r.engineMessage = r.message || undefined;
+      r.message = parentMessage;
+      r.messageSource = "parentShape";
+    } else {
+      r.messageSource = "engine";
+    }
+  }
 }
 
 function severityFromIri(iri: string | undefined): Severity {
@@ -201,6 +256,8 @@ export async function validate(
     engineWarnings.push(...sparql.warnings);
     sparqlConstraintCount = sparql.constraintCount;
   }
+
+  annotateWithShapes(results, shapeQuads, options.languages);
 
   const counts = { violations: 0, warnings: 0, infos: 0 };
   for (const r of results) {
